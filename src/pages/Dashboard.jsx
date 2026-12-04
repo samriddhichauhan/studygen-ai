@@ -1,5 +1,6 @@
 import { useNavigate } from "react-router-dom";
 import { useState } from "react";
+import { apiRequest } from "../api";
 
 export default function Dashboard() {
   const navigate = useNavigate();
@@ -7,37 +8,38 @@ export default function Dashboard() {
   const filename = localStorage.getItem("filename");
   const extractedText = localStorage.getItem("extracted_text");
   const summary = localStorage.getItem("summary");
-  const error = localStorage.getItem("error");
+  const summaryError = localStorage.getItem("summary_error");
 
   // ✅ NEW STATES
   const [question, setQuestion] = useState("");
   const [answer, setAnswer] = useState("");
   const [loading, setLoading] = useState(false);
+  const [chatError, setChatError] = useState("");
 
   // ✅ ASK FUNCTION
   const askQuestion = async () => {
-    if (!question) return;
+    if (!question.trim() || loading) return;
 
     try {
       setLoading(true);
+      setChatError("");
+      setAnswer("");
 
-      const response = await fetch("http://localhost:8000/ask", {
+      const data = await apiRequest("/ask", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          context: extractedText,
+          context: extractedText || "",
           question: question,
         }),
       });
 
-      const data = await response.json();
       setAnswer(data.answer);
-
-    } catch (error) {
-      console.error(error);
-      alert("Error fetching answer");
+    } catch (err) {
+      console.error("Ask failed:", err);
+      setChatError(err.message);
     } finally {
       setLoading(false);
     }
@@ -65,19 +67,16 @@ export default function Dashboard() {
           <p className="text-gray-400">{filename || "No file uploaded yet."}</p>
         </div>
 
-        {/* Error */}
-        {error && (
-          <div className="bg-red-900/30 border border-red-700 p-4 rounded-lg mb-6">
-            <p className="text-red-300">Error: {error}</p>
-          </div>
-        )}
-
         {/* Summary */}
         <div className="bg-[#1a1a1a] border border-[#2a2a2a] p-6 rounded-lg mb-6">
           <h2 className="text-lg font-semibold mb-4">Summary</h2>
 
           {summary ? (
             <p className="text-gray-300 whitespace-pre-wrap">{summary}</p>
+          ) : summaryError ? (
+            <div role="alert" className="bg-red-900/30 border border-red-700 p-4 rounded-md">
+              <p className="text-red-300">{summaryError}</p>
+            </div>
           ) : (
             <p className="text-gray-400">No summary available.</p>
           )}
@@ -107,15 +106,23 @@ export default function Dashboard() {
             placeholder="Ask something..."
             value={question}
             onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && askQuestion()}
             className="w-full p-2 mb-3 bg-[#2a2a2a] rounded text-white"
           />
 
           <button
             onClick={askQuestion}
-            className="bg-blue-500 px-4 py-2 rounded"
+            disabled={loading || !question.trim()}
+            className="bg-blue-500 px-4 py-2 rounded disabled:opacity-50"
           >
             {loading ? "Thinking..." : "Ask"}
           </button>
+
+          {chatError && (
+            <div role="alert" className="mt-4 bg-red-900/30 border border-red-700 p-4 rounded">
+              <p className="text-red-300">{chatError}</p>
+            </div>
+          )}
 
           {answer && (
             <div className="mt-4 bg-[#111] p-4 rounded border border-[#2a2a2a]">

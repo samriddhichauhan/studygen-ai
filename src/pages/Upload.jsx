@@ -1,53 +1,55 @@
 import { useNavigate } from "react-router-dom";
 import { useState } from "react";
+import { apiRequest } from "../api";
 
 export default function Upload() {
   const navigate = useNavigate();
   const [file, setFile] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
 
- const handleUpload = async () => {
-  if (!file) {
-    alert("Please select a PDF first!");
-    return;
-  }
+  const handleFileChange = (e) => {
+    const selected = e.target.files[0] || null;
+    setError("");
+    if (selected && !selected.name.toLowerCase().endsWith(".pdf")) {
+      setFile(null);
+      setError("Please choose a PDF file.");
+      return;
+    }
+    setFile(selected);
+  };
 
-  const formData = new FormData();
-  formData.append("file", file);
-
-  try {
-    setLoading(true);
-
-    const response = await fetch("http://127.0.0.1:8000/upload-pdf", {
-      method: "POST",
-      body: formData,
-    });
-
-    if (!response.ok) {
-      throw new Error("Server error: " + response.status);
+  const handleUpload = async () => {
+    if (!file) {
+      setError("Please select a PDF first.");
+      return;
     }
 
-    const data = await response.json();
+    const formData = new FormData();
+    formData.append("file", file);
 
-    console.log("DATA:", data);
+    try {
+      setLoading(true);
+      setError("");
 
-    if (data.error) {
-      throw new Error(data.error);
+      const data = await apiRequest("/upload-pdf", {
+        method: "POST",
+        body: formData,
+      });
+
+      localStorage.setItem("filename", data.filename || "");
+      localStorage.setItem("extracted_text", data.extracted_text || "");
+      localStorage.setItem("summary", data.summary || "");
+      localStorage.setItem("summary_error", data.summary_error || "");
+
+      navigate("/dashboard");
+    } catch (err) {
+      console.error("Upload failed:", err);
+      setError(err.message);
+    } finally {
+      setLoading(false);
     }
-
-    localStorage.setItem("filename", data.filename || "");
-    localStorage.setItem("extracted_text", data.extracted_text || "");
-    localStorage.setItem("summary", data.summary || "");
-
-    navigate("/dashboard");
-
-  } catch (error) {
-    console.error("ERROR:", error);
-    alert(error.message);
-  } finally {
-    setLoading(false);
-  }
-};
+  };
 
   return (
     <div className="min-h-screen bg-[#0f0f0f] flex items-center justify-center">
@@ -57,12 +59,18 @@ export default function Upload() {
         <input
           type="file"
           accept=".pdf"
-          onChange={(e) => setFile(e.target.files[0])}
+          onChange={handleFileChange}
           className="w-full mb-6 text-sm text-gray-300"
         />
 
         {file && (
           <p className="text-sm text-gray-400 mb-4">{file.name}</p>
+        )}
+
+        {error && (
+          <div role="alert" className="bg-red-900/30 border border-red-700 p-3 rounded-md mb-4">
+            <p className="text-sm text-red-300">{error}</p>
+          </div>
         )}
 
         <button
