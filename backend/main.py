@@ -1,39 +1,41 @@
-import io
 import logging
 import os
+import threading
+from contextlib import asynccontextmanager
 
-import requests
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
-from pypdf import PdfReader
-from pypdf.errors import PdfReadError
 
+import config
+import embeddings
+import rag
+import vector_store
+from ollama_client import OllamaError
+from pdf_processing import PdfProcessingError
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("studygen")
 
-# ---------------------------------------------------------------------------
-# Configuration (override with environment variables)
-# ---------------------------------------------------------------------------
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "phi")
-# (connect timeout, read timeout) in seconds. Small local models on a CPU can
-# take a while to answer, so the read timeout is generous.
-OLLAMA_CONNECT_TIMEOUT = float(os.getenv("OLLAMA_CONNECT_TIMEOUT", "5"))
-OLLAMA_READ_TIMEOUT = float(os.getenv("OLLAMA_READ_TIMEOUT", "120"))
-MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "20"))
-FRONTEND_ORIGINS = [
-    origin.strip()
-    for origin in os.getenv(
-        "FRONTEND_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-    ).split(",")
-    if origin.strip()
-]
+PREVIEW_CHARS = 2000
 
-app = FastAPI(title="StudyGen API")
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    try:
+        vector_store.delete_expired(config.DOCUMENT_TTL_HOURS)
+    except Exception:
+        logger.exception("Could not clean up expired documents")
+    # Load the embedding model in the background so the first upload is fast.
+    threading.Thread(target=embeddings.get_model, daemon=True).start()
+    yield
+
+
+app = FastAPI(title="StudyGen API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=FRONTEND_ORIGINS,
+    allow_origins=config.FRONTEND_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -46,84 +48,6 @@ def home():
 
 
 # ---------------------------------------------------------------------------
-# Ollama
-# ---------------------------------------------------------------------------
-class OllamaError(Exception):
-    """Raised when the AI model could not produce a response.
-
-    Carries the HTTP status the API should answer with, so callers never
-    mistake an error message for model output.
-    """
-
-    def __init__(self, message: str, status_code: int = 503):
-        super().__init__(message)
-        self.message = message
-        self.status_code = status_code
-
-
-def call_ollama(prompt: str) -> str:
-    try:
-        response = requests.post(
-            f"{OLLAMA_URL}/api/generate",
-            json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False},
-            timeout=(OLLAMA_CONNECT_TIMEOUT, OLLAMA_READ_TIMEOUT),
-        )
-    except requests.exceptions.ConnectionError:
-        raise OllamaError(
-            "The AI service (Ollama) is not reachable. "
-            "Start it with 'ollama serve' and try again.",
-            503,
-        )
-    except requests.exceptions.Timeout:
-        raise OllamaError("The AI model took too long to respond. Please try again.", 504)
-    except requests.exceptions.RequestException as exc:
-        logger.exception("Unexpected error calling Ollama")
-        raise OllamaError(f"Could not contact the AI service: {exc}", 502)
-
-    if response.status_code == 404:
-        raise OllamaError(
-            f"The AI model '{OLLAMA_MODEL}' is not installed. "
-            f"Run 'ollama pull {OLLAMA_MODEL}'.",
-            503,
-        )
-    if not response.ok:
-        raise OllamaError(f"The AI service returned an error (HTTP {response.status_code}).", 502)
-
-    try:
-        data = response.json()
-    except ValueError:
-        raise OllamaError("The AI service sent an invalid response.", 502)
-
-    if data.get("error"):
-        raise OllamaError(f"The AI service reported an error: {data['error']}", 502)
-
-    text = (data.get("response") or "").strip()
-    if not text:
-        raise OllamaError("The AI model returned an empty response. Please try again.", 502)
-    return text
-
-
-def generate_summary(text: str) -> str:
-    prompt = f"Summarize this in simple bullet points:\n{text[:800]}"
-    return call_ollama(prompt)
-
-
-def ask_question(context: str, question: str) -> str:
-    prompt = f"""
-You are a helpful study assistant.
-
-Context:
-{context[:2000]}
-
-Question:
-{question}
-
-Answer in simple student-friendly way.
-"""
-    return call_ollama(prompt)
-
-
-# ---------------------------------------------------------------------------
 # Upload PDF
 # ---------------------------------------------------------------------------
 def _display_name(filename: str | None) -> str:
@@ -132,63 +56,72 @@ def _display_name(filename: str | None) -> str:
     return name[:255] or "document.pdf"
 
 
+def _page_list(pages: list[int]) -> str:
+    shown = ", ".join(map(str, pages[:20]))
+    return shown + (f" and {len(pages) - 20} more" if len(pages) > 20 else "")
+
+
+# Plain `def` (not async): parsing and embedding are CPU-bound, so FastAPI runs
+# this in a worker thread and the server stays responsive.
 @app.post("/upload-pdf")
-async def upload_pdf(file: UploadFile = File(...)):
+def upload_pdf(file: UploadFile = File(...), summarize: bool = True):
+    """Index a PDF. With summarize=false the summary is skipped so the upload
+    returns in seconds; fetch it afterwards from POST /documents/{id}/summary."""
     display_name = _display_name(file.filename)
 
     if not display_name.lower().endswith(".pdf"):
         raise HTTPException(status_code=400, detail="Only PDF files are allowed.")
 
-    max_bytes = MAX_UPLOAD_MB * 1024 * 1024
-    content = await file.read(max_bytes + 1)
+    max_bytes = config.MAX_UPLOAD_MB * 1024 * 1024
+    content = file.file.read(max_bytes + 1)
     if len(content) > max_bytes:
         raise HTTPException(
-            status_code=413, detail=f"The PDF is larger than the {MAX_UPLOAD_MB} MB limit."
+            status_code=413, detail=f"The PDF is larger than the {config.MAX_UPLOAD_MB} MB limit."
         )
     if not content:
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
     if not content.lstrip()[:5] == b"%PDF-":
         raise HTTPException(status_code=400, detail="The file is not a valid PDF.")
 
-    # The PDF is parsed from memory: nothing is written to disk, so the
-    # user-supplied filename can never influence a file path.
+    # The PDF is processed in memory: the user-supplied filename never touches a path.
     try:
-        reader = PdfReader(io.BytesIO(content))
-        if reader.is_encrypted:
-            raise HTTPException(
-                status_code=400, detail="Password-protected PDFs are not supported."
-            )
-        text = ""
-        for page in reader.pages:
-            extracted = page.extract_text()
-            if extracted:
-                text += extracted + "\n"
-    except HTTPException:
-        raise
-    except (PdfReadError, ValueError, KeyError) as exc:
-        logger.warning("Could not parse PDF %r: %s", display_name, exc)
-        raise HTTPException(status_code=400, detail="The PDF could not be read. It may be damaged.")
+        info, extracted = rag.ingest_pdf(content, display_name)
+    except PdfProcessingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
     except Exception:
-        logger.exception("Unexpected error parsing PDF %r", display_name)
-        raise HTTPException(status_code=500, detail="Something went wrong while reading the PDF.")
+        logger.exception("Failed to process %r", display_name)
+        raise HTTPException(status_code=500, detail="Something went wrong while processing the PDF.")
 
-    summary = None
-    summary_error = None
-    if text.strip():
+    warnings = []
+    summary, summary_error = None, None
+    if not extracted.has_text:
+        summary_error = (
+            "No readable text was found in this PDF. It may be blank or a scanned image; "
+            "scanned PDFs need OCR, which StudyGen does not support yet."
+        )
+    else:
+        if extracted.pages_without_text:
+            warnings.append(
+                f"{len(extracted.pages_without_text)} of {extracted.page_count} pages have no "
+                f"readable text (page {_page_list(extracted.pages_without_text)}); they may be "
+                "scanned images and cannot be searched."
+            )
         try:
-            summary = generate_summary(text)
+            if summarize:
+                summary = rag.summarize_document(info["document_id"])
         except OllamaError as exc:
-            # The upload itself worked, so the extracted text is still returned;
+            # The document is indexed and chat still works once Ollama is back;
             # the summary failure is reported separately, never as the summary.
             summary_error = exc.message
-    else:
-        summary_error = "No readable text was found in this PDF, so no summary was generated."
 
+    full_text = extracted.full_text
     return {
-        "filename": display_name,
-        "extracted_text": text[:2000],
+        **info,
+        "extracted_text": full_text[:PREVIEW_CHARS],
+        "text_truncated": len(full_text) > PREVIEW_CHARS,
         "summary": summary,
         "summary_error": summary_error,
+        "warnings": warnings,
     }
 
 
@@ -196,23 +129,65 @@ async def upload_pdf(file: UploadFile = File(...)):
 # Ask (AI chat)
 # ---------------------------------------------------------------------------
 class AskRequest(BaseModel):
-    context: str = ""
     question: str = Field(..., max_length=2000)
+    document_id: str | None = None
+    # Deprecated: raw text from older frontends that do not send document_id.
+    context: str = ""
 
 
 @app.post("/ask")
-async def ask(data: AskRequest):
+def ask(data: AskRequest):
     question = data.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Please type a question.")
-    if not data.context.strip():
-        raise HTTPException(
-            status_code=400, detail="There is no PDF text to answer from. Upload a PDF first."
-        )
 
     try:
-        answer = ask_question(data.context, question)
+        if data.document_id:
+            return rag.answer_question(data.document_id, question)
+        if data.context.strip():
+            answer = rag.answer_from_context(data.context, question)
+            return {"answer": answer, "sources": [], "pages": []}
+    except vector_store.DocumentNotFound:
+        raise HTTPException(
+            status_code=404,
+            detail="This document is no longer available. Please upload the PDF again.",
+        )
     except OllamaError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
-    return {"answer": answer}
+    raise HTTPException(
+        status_code=400, detail="There is no PDF text to answer from. Upload a PDF first."
+    )
+
+
+# ---------------------------------------------------------------------------
+# Documents
+# ---------------------------------------------------------------------------
+@app.get("/documents/{document_id}")
+def get_document(document_id: str):
+    try:
+        return {"document_id": document_id, **vector_store.document_info(document_id)}
+    except vector_store.DocumentNotFound:
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+
+@app.post("/documents/{document_id}/summary")
+def document_summary(document_id: str):
+    """Summary of the whole document (generated once, then cached)."""
+    try:
+        return {"document_id": document_id, "summary": rag.cached_summary(document_id)}
+    except vector_store.DocumentNotFound:
+        raise HTTPException(
+            status_code=404,
+            detail="This document is no longer available. Please upload the PDF again.",
+        )
+    except OllamaError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@app.delete("/documents/{document_id}")
+def delete_document(document_id: str):
+    if not vector_store.is_valid_document_id(document_id) or not vector_store.delete_document(document_id):
+        raise HTTPException(status_code=404, detail="Document not found.")
+    rag.forget_document(document_id)
+    return {"deleted": document_id}

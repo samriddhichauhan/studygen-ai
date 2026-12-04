@@ -24,6 +24,11 @@ env/
 temp_*
 tmp/
 uploads/
+
+# Vector database (indexed documents) and model caches
+backend/data/
+chroma/
+.cache/
 *.pdf
 *.docx
 *.doc

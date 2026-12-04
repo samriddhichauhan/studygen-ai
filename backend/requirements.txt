@@ -1,20 +1,20 @@
-annotated-doc==0.0.4
-annotated-types==0.7.0
-anyio==4.13.0
-certifi==2026.2.25
-charset-normalizer==3.4.7
-click==8.3.2
-colorama==0.4.6
+# StudyGen backend: direct dependencies, pinned to the tested versions.
+# pip installs their sub-dependencies automatically.
+
+# Web API
 fastapi==0.135.3
-h11==0.16.0
-idna==3.11
-pydantic==2.12.5
-pydantic_core==2.41.5
-pypdf==6.9.2
-python-multipart==0.0.24
-requests==2.33.1
-starlette==1.0.0
-typing-inspection==0.4.2
-typing_extensions==4.15.0
-urllib3==2.6.3
 uvicorn==0.44.0
+python-multipart==0.0.24      # multipart form parsing for PDF uploads
+pydantic==2.14.4
+
+# PDF text extraction
+pypdf==6.9.2
+
+# Calls to the local Ollama server
+requests==2.33.1
+
+# RAG: local embeddings + vector database
+sentence-transformers==6.3.0  # runs all-MiniLM-L6-v2 on the CPU
+torch==2.15.0                 # required by sentence-transformers (CPU build on Windows/macOS)
+chromadb==1.5.9               # embedded vector store, persisted to backend/data/chroma
+numpy==2.5.5

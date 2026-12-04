@@ -32,7 +32,8 @@ export default function Upload() {
       setLoading(true);
       setError("");
 
-      const data = await apiRequest("/upload-pdf", {
+      // The summary is generated afterwards on the dashboard, so uploads return quickly.
+      const data = await apiRequest("/upload-pdf?summarize=false", {
         method: "POST",
         body: formData,
       });
@@ -41,6 +42,16 @@ export default function Upload() {
       localStorage.setItem("extracted_text", data.extracted_text || "");
       localStorage.setItem("summary", data.summary || "");
       localStorage.setItem("summary_error", data.summary_error || "");
+      localStorage.setItem("document_id", data.document_id || "");
+      localStorage.setItem(
+        "document_info",
+        JSON.stringify({
+          page_count: data.page_count,
+          chunk_count: data.chunk_count,
+          text_truncated: data.text_truncated,
+          warnings: data.warnings || [],
+        })
+      );
 
       navigate("/dashboard");
     } catch (err) {
