@@ -1,97 +1,37 @@
-import { useNavigate } from "react-router-dom";
-import { useState } from "react";
-import { apiRequest } from "../api";
+import Dropzone from "../components/Dropzone";
+import Icon from "../components/Icon";
 
 export default function Upload() {
-  const navigate = useNavigate();
-  const [file, setFile] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-
-  const handleFileChange = (e) => {
-    const selected = e.target.files[0] || null;
-    setError("");
-    if (selected && !selected.name.toLowerCase().endsWith(".pdf")) {
-      setFile(null);
-      setError("Please choose a PDF file.");
-      return;
-    }
-    setFile(selected);
-  };
-
-  const handleUpload = async () => {
-    if (!file) {
-      setError("Please select a PDF first.");
-      return;
-    }
-
-    const formData = new FormData();
-    formData.append("file", file);
-
-    try {
-      setLoading(true);
-      setError("");
-
-      // The summary is generated afterwards on the dashboard, so uploads return quickly.
-      const data = await apiRequest("/upload-pdf?summarize=false", {
-        method: "POST",
-        body: formData,
-      });
-
-      localStorage.setItem("filename", data.filename || "");
-      localStorage.setItem("extracted_text", data.extracted_text || "");
-      localStorage.setItem("summary", data.summary || "");
-      localStorage.setItem("summary_error", data.summary_error || "");
-      localStorage.setItem("document_id", data.document_id || "");
-      localStorage.setItem(
-        "document_info",
-        JSON.stringify({
-          page_count: data.page_count,
-          chunk_count: data.chunk_count,
-          text_truncated: data.text_truncated,
-          warnings: data.warnings || [],
-        })
-      );
-
-      navigate("/dashboard");
-    } catch (err) {
-      console.error("Upload failed:", err);
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   return (
-    <div className="min-h-screen bg-[#0f0f0f] flex items-center justify-center">
-      <div className="bg-[#1a1a1a] border border-[#2a2a2a] p-10 rounded-lg w-full max-w-md text-[#e5e5e5]">
-        <h2 className="text-xl font-semibold mb-6 text-center">Upload PDF</h2>
-
-        <input
-          type="file"
-          accept=".pdf"
-          onChange={handleFileChange}
-          className="w-full mb-6 text-sm text-gray-300"
-        />
-
-        {file && (
-          <p className="text-sm text-gray-400 mb-4">{file.name}</p>
-        )}
-
-        {error && (
-          <div role="alert" className="bg-red-900/30 border border-red-700 p-3 rounded-md mb-4">
-            <p className="text-sm text-red-300">{error}</p>
-          </div>
-        )}
-
-        <button
-          onClick={handleUpload}
-          disabled={loading}
-          className="w-full bg-yellow-400 text-black py-2 rounded-md hover:bg-yellow-300 disabled:opacity-50"
-        >
-          {loading ? "Uploading..." : "Continue"}
-        </button>
+    <div className="mx-auto flex min-h-full max-w-2xl flex-col justify-center px-5 py-10 sm:py-16">
+      <div className="text-center">
+        <p className="eyebrow">New study session</p>
+        <h1 className="mt-3 text-3xl font-semibold sm:text-4xl">What are you studying today?</h1>
+        <p className="mx-auto mt-3 max-w-md text-muted">
+          Add a PDF and StudyGen will read every page, so you can summarise it and ask questions straight away.
+        </p>
       </div>
+
+      <Dropzone className="mt-10" />
+
+      <ul className="mt-8 grid gap-3 text-sm sm:grid-cols-3">
+        {[
+          { icon: "file", title: "Text-based PDFs", body: "Notes, slides, chapters, papers" },
+          { icon: "layers", title: "Up to 1,000 pages", body: "Every page is searchable" },
+          { icon: "shield", title: "Stays on your machine", body: "Cleared after 24 hours" },
+        ].map((t) => (
+          <li key={t.title} className="flex items-start gap-3 rounded-xl px-3 py-2.5">
+            <Icon name={t.icon} size={18} className="mt-0.5 text-accent" />
+            <div>
+              <p className="font-medium">{t.title}</p>
+              <p className="text-muted">{t.body}</p>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-6 text-center text-[13px] text-subtle">
+        Scanned PDFs (photos of pages) can't be read yet, because they need OCR.
+      </p>
     </div>
   );
 }

@@ -7,9 +7,11 @@ export async function apiRequest(path, options = {}) {
   try {
     response = await fetch(`${API_BASE_URL}${path}`, options);
   } catch {
-    throw new Error(
+    const err = new Error(
       `Cannot reach the StudyGen server at ${API_BASE_URL}. Make sure the backend is running.`
     );
+    err.status = 0;
+    throw err;
   }
 
   let data = null;
@@ -20,7 +22,9 @@ export async function apiRequest(path, options = {}) {
   }
 
   if (!response.ok) {
-    throw new Error(errorMessage(data) || `Server error (HTTP ${response.status}).`);
+    const err = new Error(errorMessage(data) || `Server error (HTTP ${response.status}).`);
+    err.status = response.status;
+    throw err;
   }
   if (data === null) {
     throw new Error("The server sent an invalid response.");

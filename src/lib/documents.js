@@ -1,0 +1,81 @@
+import { apiRequest } from "../api";
+import { addFromUpload, getDocument, removeDocument, updateDocument } from "./library";
+import { deletePdf, savePdf } from "./pdfStore";
+
+export const MAX_UPLOAD_MB = 20;
+
+export function validatePdf(file) {
+  if (!file) return "Please choose a PDF file.";
+  const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
+  if (!isPdf) return `"${file.name}" isn't a PDF. StudyGen reads PDF files only.`;
+  if (file.size > MAX_UPLOAD_MB * 1024 * 1024)
+    return `That file is ${(file.size / 1024 / 1024).toFixed(1)} MB. The limit is ${MAX_UPLOAD_MB} MB.`;
+  return null;
+}
+
+/**
+ * Uploads and indexes a PDF. Resolves to the library entry.
+ * The summary is generated afterwards (see requestSummary) so this returns
+ * as soon as the document is searchable.
+ */
+export async function uploadPdf(file) {
+  const problem = validatePdf(file);
+  if (problem) throw new Error(problem);
+
+  const form = new FormData();
+  form.append("file", file);
+  const data = await apiRequest("/upload-pdf?summarize=false", { method: "POST", body: form });
+
+  if (!data.document_id) {
+    // Blank or scanned PDF: nothing to search, so nothing to open.
+    throw new Error(
+      data.warnings?.[0] ||
+        "No readable text was found in this PDF. Scanned PDFs need OCR, which StudyGen doesn't support yet."
+    );
+  }
+  const doc = addFromUpload(data);
+  await savePdf(doc.id, file);
+  return doc;
+}
+
+const inFlight = new Map();
+
+/**
+ * Generates (or fetches the server's cached) whole-document summary. Calls
+ * for the same document share one request, so leaving and reopening the
+ * workspace never starts a second generation.
+ */
+export function requestSummary(id) {
+  if (inFlight.has(id)) return inFlight.get(id);
+  updateDocument(id, { summaryError: "" });
+  const p = apiRequest(`/documents/${id}/summary`, { method: "POST" })
+    .then((data) => {
+      updateDocument(id, { summary: data.summary, summaryError: "", summaryAt: Date.now() });
+      return data.summary;
+    })
+    .catch((err) => {
+      updateDocument(id, { summaryError: err.message, ...(err.status === 404 ? { expired: true } : {}) });
+      throw err;
+    })
+    .finally(() => inFlight.delete(id));
+  inFlight.set(id, p);
+  return p;
+}
+
+export function isSummarizing(id) {
+  return inFlight.has(id);
+}
+
+/** Removes the document from the server (if still there) and from this browser. */
+export async function deleteDocument(id) {
+  const doc = getDocument(id);
+  try {
+    await apiRequest(`/documents/${id}`, { method: "DELETE" });
+  } catch (err) {
+    // Already expired on the server: still remove it locally.
+    if (err.status !== 404) throw err;
+  }
+  removeDocument(id);
+  await deletePdf(id);
+  return doc;
+}
