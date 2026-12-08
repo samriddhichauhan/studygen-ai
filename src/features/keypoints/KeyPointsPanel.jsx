@@ -70,7 +70,7 @@ export default function KeyPointsPanel({ doc, onPage }) {
             Couldn't redo the key points: {doc.keyPointsError}
           </p>
         )}
-        <KeyPointsView data={data} onPage={onPage} />
+        <KeyPointsView data={data} docId={doc.id} onPage={onPage} />
         <p className="mx-auto mt-6 max-w-2xl text-center text-[12px] text-subtle">
           Only points that match the document's text are kept. Tap a page number to check it in context.
         </p>

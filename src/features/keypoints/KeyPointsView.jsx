@@ -1,5 +1,7 @@
 import { useMemo, useState } from "react";
 import Icon from "../../components/Icon";
+import SaveButton from "../saved/SaveButton";
+import { savedId } from "../../lib/saved";
 import { pageLabel } from "./notes";
 
 const FILTERS = [
@@ -14,8 +16,19 @@ const FILTERS = [
  * Revision notes from POST /documents/{id}/key-points, organised by topic.
  * data = { sections: [{ title, pages, points, definitions, formulas, facts }], keywords: [{ term, pages }] }
  */
-export default function KeyPointsView({ data, onPage }) {
+export default function KeyPointsView({ data, docId, onPage }) {
   const { sections, keywords } = data;
+  // Bookmark button for one item; hidden when there is no document to save to.
+  const mark = (kind, text, page, title, extra = {}) =>
+    docId ? (
+      <SaveButton
+        docId={docId}
+        compact
+        label="Bookmark"
+        className="-my-1"
+        item={{ id: savedId(kind, text), kind, text, page, title, ...extra }}
+      />
+    ) : null;
   const [filter, setFilter] = useState("all");
   const [open, setOpen] = useState(() => new Set(sections.map((_, i) => i)));
 
@@ -124,9 +137,10 @@ export default function KeyPointsView({ data, onPage }) {
                         {s.points.map((p, j) => (
                           <li key={j} className="flex gap-2.5 text-[15px] leading-6">
                             <span className="mt-2.5 h-1.5 w-1.5 shrink-0 rounded-full bg-accent/70" />
-                            <span>
+                            <span className="flex-1">
                               {p.text} <PageLink page={p.page} onPage={onPage} />
                             </span>
+                            {mark("point", p.text, p.page, s.title)}
                           </li>
                         ))}
                       </ul>
@@ -136,7 +150,10 @@ export default function KeyPointsView({ data, onPage }) {
                         <dl className="space-y-2.5">
                           {s.definitions.map((d, j) => (
                             <div key={j} className="rounded-xl bg-sunken/70 px-3.5 py-2.5">
-                              <dt className="font-semibold">{d.term}</dt>
+                              <dt className="flex items-start justify-between gap-2 font-semibold">
+                                {d.term}
+                                {mark("definition", `${d.term}: ${d.definition}`, d.page, s.title, { term: d.term })}
+                              </dt>
                               <dd className="text-[14px] leading-6 text-muted">
                                 {d.definition} <PageLink page={d.page} onPage={onPage} />
                               </dd>
@@ -150,9 +167,12 @@ export default function KeyPointsView({ data, onPage }) {
                         <ul className="space-y-2.5">
                           {s.formulas.map((f, j) => (
                             <li key={j}>
-                              <p className="w-fit max-w-full overflow-x-auto rounded-lg border border-line bg-sunken px-3 py-1.5 font-mono text-[14px]">
-                                {f.formula}
-                              </p>
+                              <div className="flex items-start gap-2">
+                                <p className="w-fit max-w-full overflow-x-auto rounded-lg border border-line bg-sunken px-3 py-1.5 font-mono text-[14px]">
+                                  {f.formula}
+                                </p>
+                                {mark("formula", `${f.formula}: ${f.description}`, f.page, s.title, { formula: f.formula })}
+                              </div>
                               <p className="mt-1 text-[13.5px] leading-5 text-muted">
                                 {f.description} <PageLink page={f.page} onPage={onPage} />
                               </p>
@@ -167,9 +187,10 @@ export default function KeyPointsView({ data, onPage }) {
                           {s.facts.map((f, j) => (
                             <li key={j} className="flex gap-2.5 text-[14.5px] leading-6">
                               <Icon name="check" size={15} strokeWidth={2.2} className="mt-1 text-success" />
-                              <span>
+                              <span className="flex-1">
                                 {f.text} <PageLink page={f.page} onPage={onPage} />
                               </span>
+                              {mark("fact", f.text, f.page, s.title)}
                             </li>
                           ))}
                         </ul>

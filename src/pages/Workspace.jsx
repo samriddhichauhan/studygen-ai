@@ -12,12 +12,15 @@ import SummaryPanel from "../features/workspace/SummaryPanel";
 import ChatPanel from "../features/workspace/ChatPanel";
 import QuizPanel from "../features/quiz/QuizPanel";
 import KeyPointsPanel from "../features/keypoints/KeyPointsPanel";
+import SavedPanel from "../features/saved/SavedPanel";
+import { useSaved } from "../lib/saved";
 
 const TABS = [
   { id: "summary", label: "Summary", icon: "sparkles" },
   { id: "chat", label: "Chat", icon: "chat" },
   { id: "quiz", label: "Quiz", icon: "quiz" },
   { id: "keypoints", label: "Key points", icon: "bulb" },
+  { id: "saved", label: "Saved", icon: "bookmark" },
 ];
 
 export default function Workspace() {
@@ -68,6 +71,7 @@ function StudyView({ doc }) {
   const [page, setPage] = useState(1);
   const [jump, setJump] = useState(0);
   const [summarizing, setSummarizing] = useState(isSummarizing(doc.id));
+  const savedCount = useSaved(doc.id).length;
 
   useEffect(() => {
     document.title = `${displayName(doc)} · StudyGen`;
@@ -170,7 +174,7 @@ function StudyView({ doc }) {
             mobileView === "document" ? "block" : "hidden"
           } ${pdfOpen ? "lg:block" : "lg:hidden"}`}
         >
-          <PdfViewer doc={doc} page={page} jump={jump} />
+          <PdfViewer doc={doc} page={page} jump={jump} onPage={goToPage} />
         </section>
 
         {/* Study tools */}
@@ -195,6 +199,11 @@ function StudyView({ doc }) {
                 >
                   <Icon name={t.icon} size={16} className={tab === t.id ? "text-accent" : ""} />
                   {t.label}
+                  {t.id === "saved" && savedCount > 0 && (
+                    <span className="min-w-[20px] rounded-full bg-accent-soft px-1.5 text-center text-[11px] font-semibold leading-5 text-accent">
+                      {savedCount}
+                    </span>
+                  )}
                 </button>
               ))}
             </nav>
@@ -206,6 +215,7 @@ function StudyView({ doc }) {
             {tab === "chat" && <ChatPanel doc={doc} onPage={goToPage} />}
             {tab === "quiz" && <QuizPanel doc={doc} onPage={goToPage} />}
             {tab === "keypoints" && <KeyPointsPanel doc={doc} onPage={goToPage} />}
+            {tab === "saved" && <SavedPanel doc={doc} onPage={goToPage} onOpenTab={setTab} />}
           </div>
         </section>
       </div>

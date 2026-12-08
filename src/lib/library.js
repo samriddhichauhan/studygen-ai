@@ -6,6 +6,8 @@ import { useSyncExternalStore } from "react";
 const KEY = "studygen:library";
 const CHAT_PREFIX = "studygen:chat:";
 const QUIZ_PREFIX = "studygen:quiz:";
+const SAVED_PREFIX = "studygen:saved:";
+const RESULTS_KEY = "studygen:quiz-results";
 const EVENT = "studygen:library-change";
 
 let cache = null;
@@ -101,6 +103,9 @@ export function removeDocument(id) {
   try {
     localStorage.removeItem(CHAT_PREFIX + id);
     localStorage.removeItem(QUIZ_PREFIX + id);
+    localStorage.removeItem(SAVED_PREFIX + id);
+    localStorage.setItem(RESULTS_KEY, JSON.stringify(loadQuizResults().filter((r) => r.docId !== id)));
+    window.dispatchEvent(new Event("studygen:saved-change"));
   } catch {
     /* ignore */
   }
@@ -177,6 +182,29 @@ export function saveQuizSession(id, session) {
   try {
     if (session) localStorage.setItem(QUIZ_PREFIX + id, JSON.stringify(session));
     else localStorage.removeItem(QUIZ_PREFIX + id);
+  } catch {
+    /* ignore */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Finished quizzes (for the dashboard), all documents
+// ---------------------------------------------------------------------------
+export function loadQuizResults() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(RESULTS_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/** result = { docId, score, total, difficulty } */
+export function recordQuizResult(result) {
+  try {
+    const all = [...loadQuizResults(), { ...result, at: Date.now() }].slice(-200);
+    localStorage.setItem(RESULTS_KEY, JSON.stringify(all));
+    window.dispatchEvent(new Event(EVENT));
   } catch {
     /* ignore */
   }
