@@ -10,7 +10,10 @@ from pydantic import BaseModel, Field
 
 import config
 import embeddings
+import flashcards
+import practice
 import rag
+import study_db
 import study_tools
 import vector_store
 from gemini_client import AIError
@@ -93,6 +96,9 @@ def upload_pdf(file: UploadFile = File(...), summarize: bool = True):
     except Exception:
         logger.exception("Failed to process %r", display_name)
         raise HTTPException(status_code=500, detail="Something went wrong while processing the PDF.")
+
+    if info.get("document_id"):
+        study_db.upsert_document(info["document_id"], display_name, extracted.page_count)
 
     warnings = []
     summary, summary_error = None, None
@@ -235,8 +241,195 @@ def document_key_points(document_id: str, refresh: bool = False):
 
 @app.delete("/documents/{document_id}")
 def delete_document(document_id: str):
-    if not vector_store.is_valid_document_id(document_id) or not vector_store.delete_document(document_id):
+    if not vector_store.is_valid_document_id(document_id):
+        raise HTTPException(status_code=404, detail="Document not found.")
+    # An expired document is gone from the vector store but may still have study data.
+    had_study_data = study_db.has_document(document_id) or bool(study_db.list_flashcards(document_id))
+    if not vector_store.delete_document(document_id) and not had_study_data:
         raise HTTPException(status_code=404, detail="Document not found.")
     rag.forget_document(document_id)
     study_tools.forget_document(document_id)
+    study_db.delete_document(document_id)
     return {"deleted": document_id}
+
+
+# ---------------------------------------------------------------------------
+# Shared helpers for the study features
+# ---------------------------------------------------------------------------
+def _register(document_id: str) -> None:
+    """Remember the document's name for progress tracking (documents uploaded
+    before progress tracking existed are added on first use).
+    Raises vector_store.DocumentNotFound."""
+    info = vector_store.document_info(document_id)
+    study_db.upsert_document(document_id, info.get("filename") or "document.pdf", info.get("page_count") or 0)
+
+
+def _ai_errors(exc: Exception):
+    """HTTP error for the exceptions the study features raise."""
+    if isinstance(exc, vector_store.DocumentNotFound):
+        return HTTPException(status_code=404, detail=_NOT_AVAILABLE)
+    if isinstance(exc, AIError):
+        return HTTPException(status_code=exc.status_code, detail=exc.message)
+    if isinstance(exc, study_tools.StudyToolError):
+        return HTTPException(status_code=502, detail=exc.message)
+    return None
+
+
+def _check_id(document_id: str) -> None:
+    if not vector_store.is_valid_document_id(document_id):
+        raise HTTPException(status_code=404, detail="Document not found.")
+
+
+# ---------------------------------------------------------------------------
+# Flashcards
+# ---------------------------------------------------------------------------
+class FlashcardRequest(BaseModel):
+    count: Literal[10, 20, 30] = 10
+
+
+class BookmarkRequest(BaseModel):
+    bookmarked: bool
+
+
+class ReviewRequest(BaseModel):
+    result: Literal["known", "learning"]
+
+
+@app.post("/documents/{document_id}/flashcards")
+def make_flashcards(document_id: str, data: FlashcardRequest):
+    """A new deck from the whole document (bookmarked cards from earlier decks are kept)."""
+    try:
+        _register(document_id)
+        cards = flashcards.generate_flashcards(document_id, data.count)
+    except (vector_store.DocumentNotFound, AIError, study_tools.StudyToolError) as exc:
+        raise _ai_errors(exc)
+    return {"document_id": document_id, "requested": data.count, "generated": len(cards),
+            "cards": study_db.replace_flashcards(document_id, cards)}
+
+
+@app.get("/documents/{document_id}/flashcards")
+def document_flashcards(document_id: str):
+    """The stored deck (still available after the document expires)."""
+    _check_id(document_id)
+    return {"document_id": document_id, "cards": study_db.list_flashcards(document_id)}
+
+
+@app.get("/flashcards")
+def all_flashcards(bookmarked: bool | None = None, document_id: str | None = None):
+    """Cards across documents; bookmarked=true gives the revision set."""
+    if document_id is not None:
+        _check_id(document_id)
+    cards = study_db.list_flashcards(document_id, bookmarked)
+    names = study_db.document_names()
+    return {"cards": [{**c, "document_name": names.get(c["document_id"], "Unknown document")} for c in cards]}
+
+
+@app.patch("/flashcards/{card_id}")
+def bookmark_flashcard(card_id: int, data: BookmarkRequest):
+    try:
+        return study_db.set_bookmark(card_id, data.bookmarked)
+    except study_db.NotFound:
+        raise HTTPException(status_code=404, detail="Flashcard not found.")
+
+
+@app.post("/flashcards/{card_id}/review")
+def review_flashcard(card_id: int, data: ReviewRequest):
+    try:
+        return study_db.record_review(card_id, data.result)
+    except study_db.NotFound:
+        raise HTTPException(status_code=404, detail="Flashcard not found.")
+
+
+# ---------------------------------------------------------------------------
+# AI Explain
+# ---------------------------------------------------------------------------
+class ExplainRequest(BaseModel):
+    text: str = Field(..., min_length=3, max_length=4000)
+    style: Literal["simple", "detailed", "examples", "steps"] = "simple"
+    page: int | None = Field(default=None, ge=1, le=100000)
+    question: str | None = Field(default=None, max_length=1000)
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
+
+
+@app.post("/documents/{document_id}/explain")
+def explain_passage(document_id: str, data: ExplainRequest):
+    text = " ".join(data.text.split())
+    if len(text) < 3:
+        raise HTTPException(status_code=400, detail="Select a few words of the document to explain.")
+    question = (data.question or "").strip() or None
+    try:
+        _register(document_id)
+        result = rag.explain(document_id, text, data.style, data.page, question,
+                             [t.model_dump() for t in data.history])
+    except (vector_store.DocumentNotFound, AIError) as exc:
+        raise _ai_errors(exc)
+    study_db.log_activity(document_id, "explain", {"style": data.style, "follow_up": bool(question)})
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Practice mode
+# ---------------------------------------------------------------------------
+class PracticeRequest(BaseModel):
+    count: int = Field(default=5, ge=config.PRACTICE_MIN_QUESTIONS, le=config.PRACTICE_MAX_QUESTIONS)
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
+    types: list[Literal["mcq", "true_false", "short"]] = Field(default=["mcq", "true_false", "short"], min_length=1, max_length=3)
+
+
+class GradeRequest(BaseModel):
+    reference: str = Field(..., min_length=1, max_length=500)
+    answer: str = Field(..., max_length=1000)
+
+
+@app.post("/documents/{document_id}/practice")
+def make_practice(document_id: str, data: PracticeRequest):
+    types = list(dict.fromkeys(data.types))  # unique, in the order given
+    try:
+        _register(document_id)
+        return practice.generate_practice(document_id, data.count, data.difficulty, types)
+    except (vector_store.DocumentNotFound, AIError, study_tools.StudyToolError) as exc:
+        raise _ai_errors(exc)
+
+
+@app.post("/practice/grade")
+def grade_answer(data: GradeRequest):
+    """Grades a short answer locally (no Gemini request)."""
+    return practice.grade_short_answer(data.reference, data.answer)
+
+
+# ---------------------------------------------------------------------------
+# Progress
+# ---------------------------------------------------------------------------
+class Attempt(BaseModel):
+    question: str = Field(..., min_length=1, max_length=500)
+    topic: str = Field(default="General", max_length=80)
+    qtype: Literal["mcq", "true_false", "short"] = "mcq"
+    correct: bool
+    page: int | None = Field(default=None, ge=1, le=100000)
+
+
+class SessionRequest(BaseModel):
+    document_id: str
+    mode: Literal["quiz", "practice"]
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
+    attempts: list[Attempt] = Field(..., min_length=1, max_length=100)
+
+
+@app.post("/progress/sessions")
+def record_session(data: SessionRequest):
+    """A finished quiz or practice session, with one result per answered question."""
+    _check_id(data.document_id)
+    try:
+        _register(data.document_id)
+    except vector_store.DocumentNotFound:
+        if not study_db.has_document(data.document_id):
+            raise HTTPException(status_code=404, detail=_NOT_AVAILABLE)
+    attempts = [{**a.model_dump(), "topic": a.topic.strip() or "General"} for a in data.attempts]
+    return study_db.record_session(data.document_id, data.mode, data.difficulty, attempts)
+
+
+@app.get("/progress")
+def get_progress(document_id: str | None = None):
+    if document_id is not None:
+        _check_id(document_id)
+    return study_db.progress(document_id)

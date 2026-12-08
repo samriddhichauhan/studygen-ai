@@ -53,6 +53,9 @@ CHUNK_OVERLAP = _int("CHUNK_OVERLAP", 150)    # characters repeated between neig
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 CHROMA_DIR = Path(os.getenv("CHROMA_DIR", str(BASE_DIR / "data" / "chroma")))
 DOCUMENT_TTL_HOURS = _float("DOCUMENT_TTL_HOURS", 24)   # 0 = keep forever
+# Flashcards, practice results and progress (SQLite). Kept when a document
+# expires from the vector store; removed when the student deletes it.
+STUDY_DB_PATH = Path(os.getenv("STUDY_DB_PATH", str(BASE_DIR / "data" / "studygen.db")))
 
 # ---- Retrieval ----
 RETRIEVAL_TOP_K = _int("RETRIEVAL_TOP_K", 4)
@@ -75,6 +78,14 @@ QUIZ_QUESTIONS_PER_CALL = _int("QUIZ_QUESTIONS_PER_CALL", 5)
 # Check each batch of questions by having the model answer them from the
 # passage (one extra call per batch; drops questions whose answer is wrong).
 QUIZ_ANSWER_CHECK = os.getenv("QUIZ_ANSWER_CHECK", "1") not in ("0", "false", "no")
+
+# ---- Flashcards ----
+FLASHCARD_COUNTS = (10, 20, 30)
+FLASHCARDS_MAX_SECTIONS = _int("FLASHCARDS_MAX_SECTIONS", 5)   # one Gemini request per section
+
+# ---- Practice ----
+PRACTICE_MIN_QUESTIONS = 3
+PRACTICE_MAX_QUESTIONS = _int("PRACTICE_MAX_QUESTIONS", 20)
 
 # ---- Key points ----
 KEYPOINTS_MAX_SECTIONS = _int("KEYPOINTS_MAX_SECTIONS", 6)

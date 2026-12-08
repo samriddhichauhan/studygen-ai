@@ -34,6 +34,10 @@ logger = logging.getLogger("studygen")
 QUESTION_COUNTS = (5, 10, 15)
 DIFFICULTIES = ("easy", "medium", "hard")
 
+# Each question names the concept it tests, so progress can find weak topics.
+TOPIC_RULE = ('Each question has its own "topic": the specific concept it tests, in 1 to 4 words '
+              "(for example \"Ohm's law\"). Questions about the same concept use exactly the same topic.")
+
 DIFFICULTY_RULES = {
     "easy": "Difficulty EASY: ask about facts, names, numbers and definitions that the text states directly.",
     "medium": (
@@ -178,9 +182,11 @@ def _quiz_prompt(passage: list[dict], count: int, difficulty: str) -> str:
         '- Never use "all of the above" or "none of the above".\n'
         "- Keep each answer under 15 words.\n"
         '- "explanation" says in one short sentence why the correct answer is right, citing the text.\n'
+        f"- {TOPIC_RULE}\n"
+        '- The top-level "topic" names what the whole study text is about, in 2 to 6 words.\n'
         "Reply with JSON only, in exactly this shape:\n"
-        '{"questions": [{"question": "...", "correct_answer": "...", '
-        '"wrong_answers": ["...", "...", "..."], "explanation": "..."}]}\n\n'
+        '{"topic": "...", "questions": [{"question": "...", "correct_answer": "...", '
+        '"wrong_answers": ["...", "...", "..."], "explanation": "...", "topic": "..."}]}\n\n'
         f"Study text ({pages}):\n{text}"
     )
 
@@ -428,6 +434,10 @@ def generate_quiz(document_id: str, num_questions: int, difficulty: str, seed: i
         if not raw_questions:
             logger.info("Quiz: unparseable model output for %s", _pages_label(passage[0]["page"], passage[-1]["page"]))
             continue
+        # The topic is used for progress tracking (weak topics); pages when the model gives none.
+        topic = _as_text(data.get("topic")).strip(" .:-\"'") if isinstance(data, dict) else ""
+        if not 3 <= len(topic) <= 80:
+            topic = _pages_label(passage[0]["page"], passage[-1]["page"]).capitalize()
         candidates = []
         for raw in raw_questions:  # invalid ones may come before valid ones
             if len(candidates) == wanted:
@@ -436,7 +446,8 @@ def generate_quiz(document_id: str, num_questions: int, difficulty: str, seed: i
             if question and _is_duplicate(question, kept + candidates):
                 question, reason = None, "duplicate of an earlier question"
             if question:
-                candidates.append(question)
+                own = _as_text(raw.get("topic")).strip(" .:-\"'") if isinstance(raw, dict) else ""
+                candidates.append({**question, "topic": (own if 3 <= len(own) <= 60 else topic)[:60]})
             else:
                 logger.info("Quiz: rejected a question (%s): %.80s", reason, _as_text(raw.get("question")) if isinstance(raw, dict) else raw)
         # One extra call checks the whole batch: the model answers each question

@@ -337,3 +337,94 @@ def summarize_document(document_id: str) -> str:
         f"{combined}"
     )
     return plain_math(call_model(prompt))
+
+
+# ---------------------------------------------------------------------------
+# AI Explain: a passage the student selected, in one of four styles
+# ---------------------------------------------------------------------------
+EXPLAIN_STYLES = {
+    "simple": (
+        "Explain it in simple, everyday language for a beginner, in 3 to 6 short sentences. "
+        "Avoid jargon; if a technical word is needed, say what it means."
+    ),
+    "detailed": (
+        "Give a detailed explanation: what it means, the ideas it depends on, why it matters, and how it "
+        "connects to the rest of the document. Use short paragraphs or bullet points."
+    ),
+    "examples": (
+        "Explain it through 2 or 3 concrete real-world examples. The idea itself and every fact about it must "
+        "come from the document; the examples may be everyday situations, introduced as illustrations "
+        '(for example "Imagine...").'
+    ),
+    "steps": (
+        "Explain it step by step, as a numbered list. Each step is one or two sentences and builds on the one before."
+    ),
+}
+EXPLAIN_SELECTION_CHARS = 3000
+
+
+def _page_rows(document_id: str, page: int) -> list[dict]:
+    rows = [r for r in vector_store.all_chunks(document_id) if r["page"] == page]
+    return [{"text": r["text"], "page": r["page"], "chunk_index": r["chunk_index"], "score": 1.0} for r in rows]
+
+
+def explain(
+    document_id: str,
+    text: str,
+    style: str,
+    page: int | None = None,
+    question: str | None = None,
+    history: list[dict] | None = None,
+) -> dict:
+    """Explanation of a selected passage, using the document around it.
+
+    Context: the chunks of the page it was selected on (when known) and the
+    chunks most related to the passage (and to a follow-up question). One
+    Gemini request. Raises vector_store.DocumentNotFound and AIError."""
+    selection = " ".join(text.split())[:EXPLAIN_SELECTION_CHARS]
+    history = recent_history(history)
+    hits = _page_rows(document_id, page)[:3] if page else []
+    if not hits:
+        vector_store.document_info(document_id)  # DocumentNotFound for an unknown document
+    query = f"{selection} {question}" if question else selection
+    seen = {h["chunk_index"] for h in hits}
+    used = sum(len(h["text"]) for h in hits)
+    for hit in retrieve(document_id, query[:2000]):
+        if hit["chunk_index"] in seen:
+            continue
+        if hits and used + len(hit["text"]) > config.MAX_CONTEXT_CHARS:
+            break
+        hits.append(hit)
+        seen.add(hit["chunk_index"])
+        used += len(hit["text"])
+
+    ordered = sorted(hits, key=lambda h: h["chunk_index"])
+    excerpts = "\n\n".join(f"[Page {h['page']}]\n{h['text']}" for h in ordered) or "(no other related text found)"
+    where = f" on page {page}" if page else ""
+    conversation = ""
+    if history:
+        lines = "\n".join(f"{'Student' if t['role'] == 'user' else 'Tutor'}: {t['text']}" for t in history)
+        conversation = f"Conversation so far:\n{lines}\n\n"
+    task = (
+        f"The student's follow-up question: {question}\nAnswer it about the selected passage. "
+        if question else ""
+    )
+    prompt = (
+        "You are a patient tutor. A student selected a passage from their study document"
+        f"{where} and wants to understand it.\n"
+        f"{EXPLAIN_STYLES[style]}\n"
+        "Base the explanation on the selected passage and the document excerpts; do not add facts that are not in "
+        "them. If something needed is not in the document, say so briefly. Name pages like (page 3) when you use "
+        f"an excerpt. Use simple Markdown (short paragraphs, - bullets or 1. numbered lists). {PLAIN_TEXT} "
+        "Start directly with the explanation: no greeting and no restating of the request.\n\n"
+        f"Selected passage:\n\"\"\"{selection}\"\"\"\n\n"
+        f"Document excerpts:\n{excerpts}\n\n"
+        f"{conversation}{task}"
+    ).rstrip()
+    explanation = plain_math(call_model(prompt, temperature=0.3, max_tokens=1200))
+    return {
+        "explanation": explanation,
+        "style": style,
+        "sources": _sources(hits),
+        "pages": sorted({h["page"] for h in hits}),
+    }

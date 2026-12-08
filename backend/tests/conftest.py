@@ -8,6 +8,7 @@ import pytest
 # Isolated vector store for the test run; must be set before `config` is imported.
 os.environ["CHROMA_DIR"] = tempfile.mkdtemp(prefix="studygen-chroma-")
 os.environ["DOCUMENT_TTL_HOURS"] = "0"
+os.environ["STUDY_DB_PATH"] = os.path.join(tempfile.mkdtemp(prefix="studygen-db-"), "study.db")
 # Unless real-API tests were asked for, no test may reach Gemini (and use the
 # free quota): a blank key makes any unmocked call fail immediately.
 RUN_GEMINI = os.environ.get("RUN_GEMINI_TESTS") == "1"
