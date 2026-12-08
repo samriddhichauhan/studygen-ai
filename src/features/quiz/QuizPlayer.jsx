@@ -1,5 +1,5 @@
 import Icon from "../../components/Icon";
-import { newSession } from "./session";
+import { missedQuestions, newSession, practiceSession } from "./session";
 
 const DIFFICULTY = {
   easy: { label: "Easy", bars: 1 },
@@ -23,6 +23,8 @@ export default function QuizPlayer({ session, onChange, onPage, onNewQuiz }) {
         session={session}
         onPage={onPage}
         onRetake={() => onChange(newSession(quiz))}
+        onPractice={() => onChange(practiceSession(session))}
+        onFullQuiz={quiz.source ? () => onChange(newSession(quiz.source)) : null}
         onNewQuiz={onNewQuiz}
         onReview={(i) => update({ finished: false, index: i })}
       />
@@ -199,12 +201,15 @@ export default function QuizPlayer({ session, onChange, onPage, onNewQuiz }) {
   );
 }
 
-function QuizResults({ session, onRetake, onNewQuiz, onReview, onPage }) {
+function QuizResults({ session, onRetake, onPractice, onFullQuiz, onNewQuiz, onReview, onPage }) {
   const { quiz, selected, submitted } = session;
   const total = quiz.questions.length;
   const score = quiz.questions.filter((q, i) => submitted[i] && selected[i] === q.answer).length;
   const pct = Math.round((score / total) * 100);
   const skipped = submitted.filter((s) => !s).length;
+  const missed = missedQuestions(session);
+  // Pages behind the missed questions: what to re-read before trying again.
+  const reread = [...new Set(missed.map((q) => q.page).filter(Boolean))].sort((a, b) => a - b);
   const message =
     pct === 100
       ? "Perfect score. You've mastered this."
@@ -241,20 +246,56 @@ function QuizResults({ session, onRetake, onNewQuiz, onReview, onPage }) {
             </span>
           </div>
         </div>
-        <h3 className="mt-5 text-xl font-semibold">{message}</h3>
+        {quiz.source && <p className="eyebrow mt-5">Practice round</p>}
+        <h3 className={`${quiz.source ? "mt-1.5" : "mt-5"} text-xl font-semibold`}>{message}</h3>
         <p className="mt-1 text-muted">
           You got {score} out of {total} right
           {skipped > 0 ? ` and skipped ${skipped}` : ""}.
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-2">
-          <button type="button" onClick={onRetake} className="btn btn-primary btn-md">
-            <Icon name="refresh" size={16} /> Retake quiz
+          {missed.length > 0 ? (
+            <button type="button" onClick={onPractice} className="btn btn-primary btn-md">
+              <Icon name="target" size={16} /> Practise the {missed.length === 1 ? "one" : missed.length} you missed
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onRetake}
+            className={`btn btn-md ${missed.length ? "btn-secondary" : "btn-primary"}`}
+          >
+            <Icon name="refresh" size={16} /> Retake {quiz.source ? "practice" : "quiz"}
           </button>
-          <button type="button" onClick={onNewQuiz} className="btn btn-secondary btn-md">
+          {onFullQuiz && (
+            <button type="button" onClick={onFullQuiz} className="btn btn-secondary btn-md">
+              <Icon name="quiz" size={16} /> Full quiz again
+            </button>
+          )}
+          <button type="button" onClick={onNewQuiz} className="btn btn-ghost btn-md">
             <Icon name="sparkles" size={16} /> New quiz
           </button>
         </div>
       </div>
+
+      {reread.length > 0 && onPage && (
+        <div className="mt-6 rounded-2xl border border-line bg-sunken/60 p-5">
+          <p className="flex items-center gap-2 font-medium">
+            <Icon name="book" size={17} className="text-accent" /> Worth re-reading
+          </p>
+          <p className="mt-1 text-sm text-muted">The questions you missed come from these pages.</p>
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {reread.map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => onPage(p)}
+                className="chip chip-accent transition hover:brightness-95 active:scale-95"
+              >
+                <Icon name="file" size={12} /> Page {p}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       <h4 className="mb-3 mt-8 text-sm font-semibold text-muted">Review your answers</h4>
       <ol className="space-y-2.5">

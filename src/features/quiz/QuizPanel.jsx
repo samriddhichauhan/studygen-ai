@@ -6,7 +6,7 @@ import QuizPlayer from "./QuizPlayer";
 import { newSession } from "./session";
 import Elapsed from "../../components/Elapsed";
 import { generateQuiz, quizInProgress, startedAtFor } from "../../lib/documents";
-import { loadQuizSession, saveQuizSession } from "../../lib/library";
+import { loadQuizSession, recordQuizResult, saveQuizSession } from "../../lib/library";
 
 const COUNTS = [5, 10, 15];
 const LEVELS = [
@@ -47,6 +47,19 @@ export default function QuizPanel({ doc, onPage }) {
   }, [doc.id]);
 
   function change(next) {
+    // Count each finished quiz once on the dashboard (reviewing and finishing again doesn't).
+    if (next.finished && !next.recorded) {
+      const { questions } = next.quiz;
+      const score = questions.filter((q, i) => next.submitted[i] && next.selected[i] === q.answer).length;
+      recordQuizResult({
+        docId: doc.id,
+        score,
+        total: questions.length,
+        difficulty: next.quiz.difficulty,
+        practice: Boolean(next.quiz.source),
+      });
+      next = { ...next, recorded: true };
+    }
     setSession(next);
     saveQuizSession(doc.id, next);
   }
