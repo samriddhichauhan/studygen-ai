@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import Icon from "../components/Icon";
 import Dropzone from "../components/Dropzone";
@@ -14,12 +14,18 @@ import QuizPanel from "../features/quiz/QuizPanel";
 import KeyPointsPanel from "../features/keypoints/KeyPointsPanel";
 import SavedPanel from "../features/saved/SavedPanel";
 import { useSaved } from "../lib/saved";
+import ExplainPanel from "../features/explain/ExplainPanel";
+import FlashcardsPanel from "../features/flashcards/FlashcardsPanel";
+import PracticePanel from "../features/practice/PracticePanel";
 
 const TABS = [
   { id: "summary", label: "Summary", icon: "sparkles" },
   { id: "chat", label: "Chat", icon: "chat" },
-  { id: "quiz", label: "Quiz", icon: "quiz" },
+  { id: "explain", label: "Explain", icon: "wand" },
   { id: "keypoints", label: "Key points", icon: "bulb" },
+  { id: "flashcards", label: "Flashcards", icon: "cards" },
+  { id: "quiz", label: "Quiz", icon: "quiz" },
+  { id: "practice", label: "Practice", icon: "pencil" },
   { id: "saved", label: "Saved", icon: "bookmark" },
 ];
 
@@ -68,10 +74,18 @@ function StudyView({ doc }) {
   const tab = TABS.some((t) => t.id === params.get("tab")) ? params.get("tab") : "summary";
   const [pdfOpen, setPdfOpen] = useState(true); // desktop
   const [mobileView, setMobileView] = useState("study"); // mobile: document | study
-  const [page, setPage] = useState(1);
-  const [jump, setJump] = useState(0);
+  // A link can open the document at a page (?page=N, e.g. from the Progress page).
+  const [page, setPage] = useState(() => Math.max(1, Number(params.get("page")) || 1));
+  const [jump, setJump] = useState(() => (params.get("page") ? 1 : 0));
   const [summarizing, setSummarizing] = useState(isSummarizing(doc.id));
+  const [explainRequest, setExplainRequest] = useState(null);
   const savedCount = useSaved(doc.id).length;
+  const tabBar = useRef(null);
+
+  // Keep the active tab visible in the scrolling tab bar (phones, narrow panes).
+  useEffect(() => {
+    tabBar.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tab]);
 
   useEffect(() => {
     document.title = `${displayName(doc)} · StudyGen`;
@@ -111,6 +125,16 @@ function StudyView({ doc }) {
     setPdfOpen(true);
     setMobileView("document");
   }, []);
+
+  // Text selected in the PDF: open the Explain tab with it.
+  const explain = useCallback(
+    ({ text, page: p }) => {
+      setExplainRequest({ id: Date.now(), text, page: p });
+      setTab("explain");
+      setMobileView("study");
+    },
+    [setTab]
+  );
 
   async function remove() {
     try {
@@ -174,7 +198,7 @@ function StudyView({ doc }) {
             mobileView === "document" ? "block" : "hidden"
           } ${pdfOpen ? "lg:block" : "lg:hidden"}`}
         >
-          <PdfViewer doc={doc} page={page} jump={jump} onPage={goToPage} />
+          <PdfViewer doc={doc} page={page} jump={jump} onPage={goToPage} onExplain={doc.expired ? undefined : explain} />
         </section>
 
         {/* Study tools */}
@@ -185,7 +209,7 @@ function StudyView({ doc }) {
           }`}
         >
           <div className="shrink-0 border-b border-line px-3 sm:px-5">
-            <nav className="scrollbar-none -mb-px flex gap-1 overflow-x-auto" role="tablist" aria-label="Study tools">
+            <nav ref={tabBar} className="scrollbar-none -mb-px flex gap-1 overflow-x-auto" role="tablist" aria-label="Study tools">
               {TABS.map((t) => (
                 <button
                   key={t.id}
@@ -213,6 +237,9 @@ function StudyView({ doc }) {
               <SummaryPanel doc={doc} loading={summarizing} onRetry={summarize} onPage={goToPage} onAsk={() => setTab("chat")} />
             )}
             {tab === "chat" && <ChatPanel doc={doc} onPage={goToPage} />}
+            {tab === "explain" && <ExplainPanel doc={doc} request={explainRequest} onPage={goToPage} />}
+            {tab === "flashcards" && <FlashcardsPanel doc={doc} onPage={goToPage} />}
+            {tab === "practice" && <PracticePanel doc={doc} onPage={goToPage} />}
             {tab === "quiz" && <QuizPanel doc={doc} onPage={goToPage} />}
             {tab === "keypoints" && <KeyPointsPanel doc={doc} onPage={goToPage} />}
             {tab === "saved" && <SavedPanel doc={doc} onPage={goToPage} onOpenTab={setTab} />}

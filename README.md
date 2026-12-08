@@ -10,7 +10,11 @@ StudyGen is an AI-powered PDF study assistant. Upload a PDF and StudyGen reads e
 - **Chat** with the document: answers come only from the PDF and link to their pages.
 - **Quiz**: 5, 10 or 15 multiple-choice questions, easy, medium or hard. Answer one at a time, see the correct answer and an explanation after each, then your score and percentage. Retake it or make a new one.
 - **Key points**: revision notes organised by chapter or topic: key ideas, definitions, formulas, important facts and keywords, each with its page.
-- **Study workspace**: the PDF beside the study tools; clicking any page reference opens that page.
+- **Flashcards**: 10, 20 or 30 cards made from the PDF, question on the front and answer on the back, grouped by topic. Flip, go back and forward (arrow keys and Space work too), mark each card "Got it" or "Still learning", and bookmark cards. **Revise cards** (`/revise`) goes through bookmarked cards from every document. Cards, bookmarks and reviews are saved by the backend.
+- **AI Explain**: select text in the PDF (the "Select text" view) and press **Explain with AI**, or paste a passage. Choose simple language, detailed, real-world examples or step by step; the explanation uses the selection plus related passages from the document, and you can ask follow-up questions.
+- **Practice mode**: multiple-choice, true/false and short-answer questions, easy, medium or hard, 3 to 20 at a time. After each answer: right or wrong, why, the correct answer and the page, with a running score. The summary shows results by question type and topic, the weak topics and the pages to re-read. Short answers are checked on the server without using Gemini quota, and you can count an answer as correct if it means the same.
+- **Progress** (`/progress`): overall progress, flashcards reviewed and bookmarked, quizzes, practice sessions, questions attempted and accuracy, a 14-day activity chart, recent scores, weak topics with what to revise, progress per document and recent activity. All of it comes from the backend's study database.
+- **Study workspace**: the PDF beside the study tools; clicking any page reference opens that page. The PDF can be shown by StudyGen's reader (pdf.js, with selectable text) or by the browser's own viewer.
 - Light and dark mode, and layouts for phones, tablets and desktops.
 
 ## How it works
@@ -42,6 +46,9 @@ ASK      question ─► vector ─► semantic search ┐
 | `rag.py` | Ingestion, hybrid retrieval, grounded prompt, whole-document summary |
 | `study_tools.py` | Quiz generation and key-point extraction, with grounding checks and page references |
 | `gemini_client.py` | The only module that calls the AI: Gemini API with timeouts, limited retries, free-tier pacing and quota protection |
+| `flashcards.py` | Flashcard generation, one request per section, with grounding checks |
+| `practice.py` | Practice questions (three types), answer checks, and local short-answer grading |
+| `study_db.py` | SQLite study database: flashcards, reviews, quiz and practice results, activity, progress and weak topics |
 
 **Design choices**
 - **Grounding.** The model only sees retrieved excerpts and is told to answer from them alone, cite the page, and otherwise say "I couldn't find that in the document." If nothing relevant is retrieved, the model isn't called at all.
@@ -51,6 +58,10 @@ ASK      question ─► vector ─► semantic search ┐
 - **Quiz.** Questions are written from passages spread evenly over the whole document (5 per request, so each question stays tied to the passage it came from). Every question is checked before it is shown: it needs exactly 3 wrong answers and 1 correct one; the question and its correct answer must use the passage's own words (so general-knowledge questions are rejected); and no "wrong" option may restate the passage (which would make two answers correct). Each question that passes is then answered by the model in a separate short call, from the passage alone; if it picks a different option the intended answer is probably not what the text says, and the question is dropped. Reference lists (DOIs, ISBNs, URLs, ...) are never used for questions. Options are shuffled, and an empty explanation is replaced by the sentence from the PDF that supports the answer. If some questions fail these checks the quiz has fewer questions rather than made-up ones; the server log says why each was rejected.
 - **Key points.** Documents with chapter headings ("Chapter 3", "Unit 2", ...) are processed chapter by chapter (combined into at most 6 groups); others in up to 6 equal sections. The model returns JSON for each part, and every item is checked against the text: points and facts must match the document's wording or meaning, defined terms and keywords must appear in it, and formulas must appear as written. Each item gets the page of the chunk that matches it best (exact formula matches first, then shared wording, then meaning). Results are cached per document.
 - **Storage.** Indexed documents live in `backend/data/chroma` and are deleted after 24 hours (`DOCUMENT_TTL_HOURS`).
+- **Flashcards and practice** reuse the quiz's passages and checks: a card's answer and a question's correct answer must be supported by the passage's own words, true/false statements must match or contradict the text, and multiple-choice and true/false questions are answered once more by the model from the passage (one request per batch), dropping those where the answers differ. Each question names the concept it tests; that topic is what weak-topic tracking groups by.
+- **Short answers** are graded on the server without Gemini: shared (stemmed) words with the expected answer plus meaning similarity from the local embedding model; numbers in the expected answer must appear. The result is correct, partly right, or incorrect.
+- **Study database.** Flashcards and progress are kept in SQLite at `backend/data/studygen.db` (`STUDY_DB_PATH`), created on first use. They outlive the 24-hour document expiry, so progress is never lost; deleting a document deletes its study data too. Tables: `documents`, `flashcards`, `flashcard_reviews`, `study_sessions`, `question_attempts` and `activity`.
+- **Weak topics** are topics answered under 70% correct (at least 2 attempts) or with flashcards still marked "still learning". Each comes with the pages to re-read.
 
 ## Requirements
 
@@ -156,6 +167,9 @@ Copy `.env.example` to `.env` to change where the frontend looks for the backend
 | `KEYPOINTS_MAX_SECTIONS` | `6` | Most chapters/sections processed separately |
 | `KEYPOINTS_SECTION_CHARS` | `8000` | Text per key-points call |
 | `STUDY_MIN_SUPPORT` | `0.35` | Minimum meaning similarity (with 40% shared wording) for a key point that rewords the document to be kept |
+| `STUDY_DB_PATH` | `backend/data/studygen.db` | SQLite database for flashcards and progress |
+| `FLASHCARDS_MAX_SECTIONS` | `5` | Most sections (one request each) used to write a flashcard deck |
+| `PRACTICE_MAX_QUESTIONS` | `20` | Most questions in one practice session |
 | `FRONTEND_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Allowed CORS origins |
 
 Changing `EMBEDDING_MODEL` means documents indexed with the old model must be uploaded again.
@@ -172,7 +186,17 @@ Changing `EMBEDDING_MODEL` means documents indexed with the old model must be up
 | POST | `/documents/{id}/quiz` | JSON `{ "num_questions": 5 \| 10 \| 15, "difficulty": "easy" \| "medium" \| "hard" }` | `questions` (`id`, `question`, `options` (4), `answer` (index), `explanation`, `page`, `difficulty`), `requested`, `difficulty`. A new quiz each call. |
 | POST | `/documents/{id}/key-points` | none (`?refresh=true` to extract again) | `sections` (`title`, `pages`, `points`, `definitions`, `formulas`, `facts`, each with `page`), `keywords` (`term`, `pages`). Cached after the first call. |
 | GET | `/documents/{id}` | none | Stored document details |
-| DELETE | `/documents/{id}` | none | Removes the document and its vectors |
+| DELETE | `/documents/{id}` | none | Removes the document, its vectors and its flashcards and progress |
+| POST | `/documents/{id}/flashcards` | JSON `{ "count": 10 \| 20 \| 30 }` | `cards` (`id`, `topic`, `front`, `back`, `page`, `bookmarked`, `review_count`, `last_result`). Replaces the deck; bookmarked cards are kept. |
+| GET | `/documents/{id}/flashcards` | none | The saved deck |
+| GET | `/flashcards?bookmarked=true&document_id=` | none | Cards across documents, with `document_name` |
+| PATCH | `/flashcards/{card_id}` | JSON `{ "bookmarked": true }` | The updated card |
+| POST | `/flashcards/{card_id}/review` | JSON `{ "result": "known" \| "learning" }` | The updated card |
+| POST | `/documents/{id}/explain` | JSON `{ "text", "style": "simple" \| "detailed" \| "examples" \| "steps", "page"?, "question"?, "history"? }` | `explanation`, `style`, `pages`, `sources` |
+| POST | `/documents/{id}/practice` | JSON `{ "count": 3–20, "difficulty", "types": ["mcq", "true_false", "short"] }` | `questions` (`id`, `type`, `question`, `options` (MCQ), `answer`, `explanation`, `page`, `topic`, `difficulty`) |
+| POST | `/practice/grade` | JSON `{ "reference", "answer" }` | `verdict` (`correct` \| `partial` \| `incorrect`), `score`. No Gemini request. |
+| POST | `/progress/sessions` | JSON `{ "document_id", "mode": "quiz" \| "practice", "difficulty", "attempts": [{ "question", "topic", "qtype", "correct", "page" }] }` | The recorded session |
+| GET | `/progress?document_id=` | none | `overall`, `by_document`, `daily` (14 days), `recent_sessions`, `recent_activity`, `weak_topics` |
 
 `/ask` still accepts the older `{ "context", "question" }` form, without page references.
 
@@ -209,6 +233,7 @@ The tests build real PDFs in code, including a 30-page study guide with invented
 - the real model answers from the right pages (`gemini` marker, opt-in)
 - questions whose intended answer the passage contradicts are dropped, and reference lists are never quizzed
 - quizzes have the requested number of valid questions from across the document, with shuffled options; general-knowledge questions, broken option lists and questions with two true answers are rejected; output cut off by the token limit still yields its complete questions
+- flashcards, AI Explain, practice questions, short-answer grading and progress tracking (`tests/test_study_features.py`): generation and grounding checks, bookmarks and reviews persisting, weak topics, document deletion and expiry, and input validation
 - key points keep only what the document says (invented facts, formulas and keywords are dropped), follow the document's chapters, give correct pages, and are cached
 
 ## Scripts

@@ -116,6 +116,14 @@ function Sidebar({ collapsed = false, onToggle, onClose }) {
           <Icon name="upload" />
           {!collapsed && "Upload PDF"}
         </NavLink>
+        <NavLink to="/progress" className={navItem} title="Progress">
+          <Icon name="chart" />
+          {!collapsed && "Progress"}
+        </NavLink>
+        <NavLink to="/revise" className={navItem} title="Revise saved flashcards">
+          <Icon name="cards" />
+          {!collapsed && "Revise cards"}
+        </NavLink>
       </nav>
 
       <div className="mt-6 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
