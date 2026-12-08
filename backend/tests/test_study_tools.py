@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 
 import main
 import study_tools
-from ollama_client import OllamaError
+from gemini_client import AIError
 from pdf_factory import make_pdf, study_guide_pdf
 
 PHYSICS_PAGES = [
@@ -64,10 +64,15 @@ def grounded_questions(prompt: str) -> str:
 
 @pytest.fixture(autouse=True)
 def no_answer_check(monkeypatch):
-    """The answer check is a second model call; its own test turns it on."""
+    """The answer check is a second model call; its own test turns it on.
+
+    Passages are kept short here: the test documents repeat a few topic
+    sentences, so long passages would leave the fakes too few distinct ones."""
     import config
 
     monkeypatch.setattr(config, "QUIZ_ANSWER_CHECK", False)
+    monkeypatch.setattr(config, "QUIZ_PASSAGE_CHARS", 1600)
+    monkeypatch.setattr(config, "QUIZ_QUESTIONS_PER_CALL", 3)
 
 
 @pytest.fixture
@@ -80,7 +85,7 @@ def fake_model(monkeypatch):
             return grounded_questions(prompt)
         return json.dumps(good_key_points(prompt))
 
-    monkeypatch.setattr(study_tools, "call_ollama", fake)
+    monkeypatch.setattr(study_tools, "call_model", fake)
     return calls
 
 
@@ -183,7 +188,7 @@ def test_general_knowledge_questions_are_rejected(client, monkeypatch):
             "explanation": "Paris is the capital of France.",
         }]})
 
-    monkeypatch.setattr(study_tools, "call_ollama", off_topic)
+    monkeypatch.setattr(study_tools, "call_model", off_topic)
     r = client.post(f"/documents/{doc}/quiz", json={"num_questions": 5, "difficulty": "easy"})
     assert r.status_code == 502
     assert "couldn't write questions" in r.json()["detail"]
@@ -205,7 +210,7 @@ def test_malformed_questions_are_rejected(client, monkeypatch):
     def model(prompt, **kwargs):
         return "Sure! Here is the quiz:\n```json\n" + json.dumps({"questions": bad + [good]}) + "\n```"
 
-    monkeypatch.setattr(study_tools, "call_ollama", model)
+    monkeypatch.setattr(study_tools, "call_model", model)
     body = client.post(f"/documents/{doc}/quiz", json={"num_questions": 5, "difficulty": "easy"}).json()
     questions = body["questions"]
     assert len(questions) == 1, "duplicates of the one valid question are dropped too"
@@ -221,11 +226,11 @@ def test_quiz_validation_and_errors(client, fake_model, monkeypatch):
     assert client.post("/documents/" + "0" * 32 + "/quiz", json={}).status_code == 404
 
     def down(prompt, **kwargs):
-        raise OllamaError("The AI service (Ollama) is not reachable.", 503)
+        raise AIError("Could not reach the Gemini API.", 503)
 
-    monkeypatch.setattr(study_tools, "call_ollama", down)
+    monkeypatch.setattr(study_tools, "call_model", down)
     r = client.post(f"/documents/{doc}/quiz", json={})
-    assert r.status_code == 503 and "Ollama" in r.json()["detail"]
+    assert r.status_code == 503 and "Gemini" in r.json()["detail"]
 
 
 # ---------------------------------------------------------------------------
@@ -293,7 +298,7 @@ def test_key_points_are_cached_until_refreshed(client, fake_model):
 
 def test_key_points_errors(client, monkeypatch):
     doc = upload(client, make_pdf(PHYSICS_PAGES))
-    monkeypatch.setattr(study_tools, "call_ollama", lambda prompt, **kw: "I am not JSON")
+    monkeypatch.setattr(study_tools, "call_model", lambda prompt, **kw: "I am not JSON")
     r = client.post(f"/documents/{doc}/key-points")
     assert r.status_code == 502 and "key points" in r.json()["detail"]
 
@@ -310,7 +315,7 @@ def test_questions_survive_output_cut_off_by_the_token_limit(client, monkeypatch
                 "options": ["It speeds objects up", s, "It creates energy", "It removes mass"]}
     cut_off = '{"questions": [' + json.dumps(complete) + ', {"question": "What is the unit of fo'
 
-    monkeypatch.setattr(study_tools, "call_ollama", lambda prompt, **kw: cut_off)
+    monkeypatch.setattr(study_tools, "call_model", lambda prompt, **kw: cut_off)
     body = client.post(f"/documents/{doc}/quiz", json={"num_questions": 5, "difficulty": "easy"}).json()
     assert [q["question"] for q in body["questions"]] == [complete["question"]]
 
@@ -324,7 +329,7 @@ def test_study_calls_use_the_longer_timeout(client, fake_model):
 
 def quiz_with(client, monkeypatch, questions):
     doc = upload(client, make_pdf(PHYSICS_PAGES))
-    monkeypatch.setattr(study_tools, "call_ollama", lambda prompt, **kw: json.dumps({"questions": questions}))
+    monkeypatch.setattr(study_tools, "call_model", lambda prompt, **kw: json.dumps({"questions": questions}))
     return client.post(f"/documents/{doc}/quiz", json={"num_questions": 5, "difficulty": "easy"})
 
 
@@ -386,7 +391,7 @@ def test_invented_formulas_and_definitions_with_familiar_words_are_dropped(clien
             "keywords": [],
         })
 
-    monkeypatch.setattr(study_tools, "call_ollama", model)
+    monkeypatch.setattr(study_tools, "call_model", model)
     sections = client.post(f"/documents/{doc}/key-points").json()["sections"]
     chapter2 = next(s for s in sections if s["title"].startswith("Chapter 2"))
     assert [d["term"] for d in chapter2["definitions"]] == ["Friction"]
@@ -424,17 +429,17 @@ def test_one_page_documents_get_several_attempts(client, monkeypatch):
         calls.append(prompt)
         return json.dumps({"questions": [next(replies, {})]})
 
-    monkeypatch.setattr(study_tools, "call_ollama", model)
+    monkeypatch.setattr(study_tools, "call_model", model)
     r = client.post(f"/documents/{doc}/quiz", json={"num_questions": 5, "difficulty": "easy"})
     assert r.status_code == 200
     assert len(r.json()["questions"]) == 1
-    assert len(calls) == 4, "planned calls plus spares, all on the only passage"
+    assert len(calls) == 4, "2 planned calls (3 questions each) plus 2 spares, all on the only passage"
 
 
 def test_questions_whose_answer_the_passage_contradicts_are_dropped(client, monkeypatch):
     """Found with the real model: 'Which process do archaea use to convert light?
     Photosynthesis' from a page saying photosynthesis is NOT found in archaea.
-    A separate short call answers each question from the passage."""
+    One extra call per batch answers the questions from the passage."""
     import config
 
     monkeypatch.setattr(config, "QUIZ_ANSWER_CHECK", True)
@@ -446,18 +451,19 @@ def test_questions_whose_answer_the_passage_contradicts_are_dropped(client, monk
     checked = []
 
     def model(prompt, **kwargs):
-        if prompt.startswith("Answer the quiz question"):
+        if prompt.startswith("Answer each quiz question"):
             checked.append(prompt)
             options = re.findall(r"^([A-D])\) (.*)$", prompt, re.M)
-            return next(letter for letter, text in options if text == reader_picks["answer"])
+            return json.dumps({"answers": [next(letter for letter, text in options if text == reader_picks["answer"])]})
         return json.dumps({"questions": [question]})
 
-    monkeypatch.setattr(study_tools, "call_ollama", model)
+    monkeypatch.setattr(study_tools, "call_model", model)
     ask = lambda: client.post(f"/documents/{doc}/quiz", json={"num_questions": 5, "difficulty": "easy"})
 
     r = ask()
     assert r.status_code == 200 and len(r.json()["questions"]) == 1
     assert checked, "every question is answered from the passage"
+    assert all(p.count("Question 1:") == 1 for p in checked)
 
     reader_picks["answer"] = "Gravity"  # the passage leads to a different option
     r = ask()
@@ -480,7 +486,7 @@ def test_reference_lists_are_not_quizzed():
     ('{"questions": []}', True),  # unusable reply: the other checks stand
 ])
 def test_answer_check_reads_the_ways_small_models_reply(monkeypatch, reply, kept):
-    monkeypatch.setattr(study_tools, "call_ollama", lambda *a, **k: reply)
+    monkeypatch.setattr(study_tools, "call_model", lambda *a, **k: reply)
     question = {"question": "q", "options": ["a", "b", "c", "d"], "answer": 1}
     assert study_tools.answer_check(question, [{"text": "t", "page": 1}]) is kept
 
@@ -504,7 +510,7 @@ def test_key_points_skip_reference_lists_and_headings(client, monkeypatch):
             "definitions": [], "formulas": [], "keywords": [],
         })
 
-    monkeypatch.setattr(study_tools, "call_ollama", model)
+    monkeypatch.setattr(study_tools, "call_model", model)
     body = client.post(f"/documents/{doc}/key-points").json()
     assert not any("Chaos theory" in p for p in prompts), "the reference list is not sent to the model"
     assert all(s["pages"]["end"] <= 3 for s in body["sections"])
@@ -526,3 +532,54 @@ def test_key_points_skip_reference_lists_and_headings(client, monkeypatch):
 ])
 def test_headings_are_not_taken_as_facts(text, statement):
     assert study_tools._is_statement(text) is statement
+
+
+def test_one_answer_check_call_covers_a_whole_batch(client, monkeypatch):
+    """Quota: the check costs one call per batch of questions, not one per question."""
+    import config
+
+    monkeypatch.setattr(config, "QUIZ_ANSWER_CHECK", True)
+    monkeypatch.setattr(config, "QUIZ_QUESTIONS_PER_CALL", 5)
+    doc = upload(client, study_guide_pdf(10))
+    calls = {"write": 0, "check": 0}
+
+    def model(prompt, **kwargs):
+        if prompt.startswith("Answer each quiz question"):
+            calls["check"] += 1
+            # A careful reader: picks the option that isn't one of the absurd distractors.
+            answers = []
+            for block in prompt.split("\nQuestion ")[1:]:
+                options = re.findall(r"^([A-D])\) (.*)$", block, re.M)
+                absurd = ("Purple elephants", "Volcanic glass is made", "Bicycles were invented")
+                answers.append(next(l for l, t in options if not t.startswith(absurd)))
+            return json.dumps({"answers": answers})
+        calls["write"] += 1
+        return grounded_questions(prompt)
+
+    monkeypatch.setattr(study_tools, "call_model", model)
+    r = client.post(f"/documents/{doc}/quiz", json={"num_questions": 5, "difficulty": "easy"})
+    assert r.status_code == 200
+    assert len(r.json()["questions"]) == 5
+    assert calls["check"] == calls["write"], "one check call per generation call"
+
+
+def test_batch_answer_check_drops_only_the_contradicted_question(monkeypatch):
+    questions = [{"question": f"q{i}", "options": ["a", "b", "c", "d"], "answer": 1} for i in range(3)]
+    monkeypatch.setattr(study_tools, "call_model", lambda *a, **k: json.dumps({"answers": ["B", "D", "B) b"]}))
+    assert study_tools.answer_check_batch(questions, [{"text": "t", "page": 1}]) == [True, False, True]
+    monkeypatch.setattr(study_tools, "call_model", lambda *a, **k: "not json")
+    assert study_tools.answer_check_batch(questions, [{"text": "t", "page": 1}]) == [True] * 3, "unusable reply: other checks stand"
+
+
+def test_reworded_questions_with_the_same_answer_are_duplicates():
+    """Found with Gemini: the same fact asked twice in different words."""
+    def q(text, answer):
+        return {"question": text, "options": [answer, "x y", "z w", "u v"], "answer": 0}
+
+    first = q("How does an object's kinetic energy change if its speed is doubled?", "It becomes four times larger.")
+    again = q("If an object's speed is doubled, what happens to its kinetic energy according to the formula?", "It becomes four times larger.")
+    other = q("What is the efficiency of a filament bulb?", "About 5 percent")
+    assert study_tools._is_duplicate(again, [first])
+    assert not study_tools._is_duplicate(other, [q("What is the efficiency of an LED bulb?", "About 40 percent")])
+    assert not study_tools._is_duplicate(q("What type of energy does a moving car have?", "Kinetic energy"),
+                                         [q("What energy is calculated with KE = 0.5 * m * v^2?", "Kinetic energy")])

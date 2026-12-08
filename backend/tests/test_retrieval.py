@@ -59,7 +59,7 @@ def test_unrelated_question_is_not_sent_to_the_model(study_guide_id, monkeypatch
     def fail(prompt, **kwargs):
         raise AssertionError("the model must not be called without relevant context")
 
-    monkeypatch.setattr(rag, "call_ollama", fail)
+    monkeypatch.setattr(rag, "call_model", fail)
     result = rag.answer_question(study_guide_id, "What is the best pizza topping?")
     assert result == {"answer": rag.NOT_FOUND_ANSWER, "sources": [], "pages": []}
 
