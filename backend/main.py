@@ -13,7 +13,7 @@ import embeddings
 import rag
 import study_tools
 import vector_store
-from ollama_client import OllamaError
+from gemini_client import AIError
 from pdf_processing import PdfProcessingError
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
@@ -111,8 +111,8 @@ def upload_pdf(file: UploadFile = File(...), summarize: bool = True):
         try:
             if summarize:
                 summary = rag.summarize_document(info["document_id"])
-        except OllamaError as exc:
-            # The document is indexed and chat still works once Ollama is back;
+        except AIError as exc:
+            # The document is indexed and chat still works once the AI is back;
             # the summary failure is reported separately, never as the summary.
             summary_error = exc.message
 
@@ -154,7 +154,7 @@ def ask(data: AskRequest):
             status_code=404,
             detail="This document is no longer available. Please upload the PDF again.",
         )
-    except OllamaError as exc:
+    except AIError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
     raise HTTPException(
@@ -183,7 +183,7 @@ def document_summary(document_id: str):
             status_code=404,
             detail="This document is no longer available. Please upload the PDF again.",
         )
-    except OllamaError as exc:
+    except AIError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
@@ -205,7 +205,7 @@ def document_quiz(document_id: str, data: QuizRequest):
         return study_tools.generate_quiz(document_id, data.num_questions, data.difficulty)
     except vector_store.DocumentNotFound:
         raise HTTPException(status_code=404, detail=_NOT_AVAILABLE)
-    except OllamaError as exc:
+    except AIError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
     except study_tools.StudyToolError as exc:
         raise HTTPException(status_code=502, detail=exc.message)
@@ -219,7 +219,7 @@ def document_key_points(document_id: str, refresh: bool = False):
         return study_tools.cached_key_points(document_id, refresh=refresh)
     except vector_store.DocumentNotFound:
         raise HTTPException(status_code=404, detail=_NOT_AVAILABLE)
-    except OllamaError as exc:
+    except AIError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
     except study_tools.StudyToolError as exc:
         raise HTTPException(status_code=502, detail=exc.message)
