@@ -7,11 +7,15 @@ import { clearSaved, unsaveItem, useSaved } from "../../lib/saved";
 
 const KIND = {
   answer: { label: "Answer", icon: "chat" },
+  explanation: { label: "Explanation", icon: "wand" },
   point: { label: "Key idea", icon: "bulb" },
   definition: { label: "Definition", icon: "book" },
   formula: { label: "Formula", icon: "sigma" },
   fact: { label: "Fact", icon: "tag" },
 };
+
+// Chat answers and AI explanations are listed together as "Answers".
+const isAnswer = (x) => x.kind === "answer" || x.kind === "explanation";
 
 const FILTERS = [
   { id: "all", label: "All" },
@@ -25,8 +29,8 @@ export default function SavedPanel({ doc, onPage, onOpenTab }) {
   const [filter, setFilter] = useState("all");
   const [confirmClear, setConfirmClear] = useState(false);
 
-  const answers = items.filter((x) => x.kind === "answer");
-  const points = items.filter((x) => x.kind !== "answer");
+  const answers = items.filter((x) => isAnswer(x));
+  const points = items.filter((x) => !isAnswer(x));
   const visible = filter === "answers" ? answers : filter === "keypoints" ? points : items;
 
   if (!items.length) return <EmptySaved onOpenTab={onOpenTab} />;
@@ -103,7 +107,7 @@ export default function SavedPanel({ doc, onPage, onOpenTab }) {
 function SavedCard({ item, onPage, onRemove }) {
   const kind = KIND[item.kind] || KIND.point;
   const pages = item.pages?.length ? item.pages : item.page ? [item.page] : [];
-  const heading = item.kind === "answer" ? item.question : item.title;
+  const heading = isAnswer(item) ? item.question : item.title;
 
   return (
     <li className="card animate-fade-up p-4 sm:p-5">
@@ -119,7 +123,7 @@ function SavedCard({ item, onPage, onRemove }) {
           </p>
           {heading && <p className="mt-1 font-medium leading-snug">{heading}</p>}
           <div className="mt-2 text-[15px] leading-6">
-            {item.kind === "answer" ? (
+            {isAnswer(item) ? (
               <Markdown text={item.text} onPage={onPage} />
             ) : item.kind === "formula" ? (
               <>
@@ -195,7 +199,7 @@ function asText(items) {
     .map((x) => {
       const pages = x.pages?.length ? x.pages : x.page ? [x.page] : [];
       const ref = pages.length ? ` (p.${pages.join(", ")})` : "";
-      return x.kind === "answer" ? `Q: ${x.question}\nA: ${x.text}${ref}` : `- ${x.text}${ref}`;
+      return isAnswer(x) ? `Q: ${x.question}\nA: ${x.text}${ref}` : `- ${x.text}${ref}`;
     })
     .join("\n\n");
 }

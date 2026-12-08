@@ -2,18 +2,31 @@ import { useEffect, useRef, useState } from "react";
 import Icon from "../../components/Icon";
 import { useToast } from "../../components/toastContext";
 import { loadPdf, savePdf } from "../../lib/pdfStore";
+import PdfReader from "./PdfReader";
+import SelectionExplain from "../explain/SelectionExplain";
+
+const VIEW_KEY = "studygen:pdf-view";
 
 /**
- * Shows the original PDF using the browser's built-in viewer. The file comes
- * from this browser's storage (saved at upload). `page` + `jump` move the
- * viewer when the student clicks a page reference.
+ * Shows the original PDF from this browser's storage (saved at upload), in
+ * one of two views: StudyGen's reader (pdf.js, where text can be selected
+ * for AI Explain) or the browser's built-in viewer (with its own tools).
+ * `page` + `jump` move the view when the student clicks a page reference.
  */
-export default function PdfViewer({ doc, page, jump, onPage }) {
+export default function PdfViewer({ doc, page, jump, onPage, onExplain }) {
   const toast = useToast();
   const [url, setUrl] = useState(null);
   const [state, setState] = useState("loading"); // loading | ready | missing
   const [reload, setReload] = useState(0);
+  const [view, setView] = useState(() => localStorage.getItem(VIEW_KEY) === "browser" ? "browser" : "reader");
+  const [visiblePage, setVisiblePage] = useState(page || 1);
   const attach = useRef(null);
+  const preview = useRef(null);
+
+  function chooseView(v) {
+    setView(v);
+    localStorage.setItem(VIEW_KEY, v);
+  }
 
   useEffect(() => {
     let objectUrl = null;
@@ -79,7 +92,8 @@ export default function PdfViewer({ doc, page, jump, onPage }) {
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto p-5 sm:p-8">
           {doc.preview ? (
-            <article className="mx-auto max-w-2xl rounded-xl border border-line bg-surface p-6 shadow-soft sm:p-8">
+            <article ref={preview} className="relative mx-auto max-w-2xl rounded-xl border border-line bg-surface p-6 shadow-soft sm:p-8">
+              {onExplain && <SelectionExplain hostRef={preview} onExplain={onExplain} />}
               <p className="eyebrow mb-4">Text preview</p>
               <p className="whitespace-pre-wrap text-[14px] leading-7 text-ink/85">{doc.preview}</p>
               {doc.previewTruncated && (
@@ -98,29 +112,45 @@ export default function PdfViewer({ doc, page, jump, onPage }) {
 
   return (
     <div className="flex h-full flex-col">
-      <PageBar doc={doc} page={page || 1} onPage={onPage} url={url} />
-      <iframe
-        // Changing the key reloads the viewer so it jumps to the requested page.
-        key={`${page}-${jump}`}
-        src={`${url}#page=${page || 1}&view=FitH`}
-        title={`PDF: ${doc.filename}`}
-        className="min-h-0 w-full flex-1 border-0 bg-sunken"
+      <PageBar
+        doc={doc}
+        page={view === "reader" ? visiblePage : page || 1}
+        onPage={onPage}
+        url={url}
+        view={view}
+        onView={chooseView}
       />
-      <div className="flex items-center justify-between border-t border-line px-4 py-2 text-[13px] text-muted lg:hidden">
-        <span>Can't see the PDF on your phone?</span>
-        <a href={url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm text-accent">
-          Open <Icon name="external" size={14} />
-        </a>
-      </div>
+      {view === "reader" ? (
+        <div className="min-h-0 flex-1">
+          <PdfReader url={url} page={page} jump={jump} onVisiblePage={setVisiblePage} onExplain={onExplain} />
+        </div>
+      ) : (
+        <>
+          <iframe
+            // Changing the key reloads the viewer so it jumps to the requested page.
+            key={`${page}-${jump}`}
+            src={`${url}#page=${page || 1}&view=FitH`}
+            title={`PDF: ${doc.filename}`}
+            className="min-h-0 w-full flex-1 border-0 bg-sunken"
+          />
+          <div className="flex items-center justify-between border-t border-line px-4 py-2 text-[13px] text-muted lg:hidden">
+            <span>Can't see the PDF on your phone?</span>
+            <a href={url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm text-accent">
+              Open <Icon name="external" size={14} />
+            </a>
+          </div>
+        </>
+      )}
     </div>
   );
 }
 
 /**
- * Page controls above the viewer. The browser's viewer doesn't report its own
- * scrolling, so this shows the page StudyGen last opened, and moves from there.
+ * Page controls above the viewer. In the reader, `page` is the page in view;
+ * the browser's viewer doesn't report its scrolling, so there it is the page
+ * StudyGen last opened.
  */
-function PageBar({ doc, page, onPage, url }) {
+function PageBar({ doc, page, onPage, url, view, onView }) {
   const total = doc.pageCount || 0;
   const [draft, setDraft] = useState(String(page));
   const [shown, setShown] = useState(page);
@@ -183,6 +213,23 @@ function PageBar({ doc, page, onPage, url }) {
         <Icon name="chevronRight" size={17} />
       </button>
       <span className="min-w-0 flex-1" />
+      <div className="flex gap-0.5 rounded-lg bg-sunken p-0.5" role="group" aria-label="PDF view">
+        {[
+          { id: "reader", label: "Select text", icon: "wand", title: "StudyGen reader: select text to explain it with AI" },
+          { id: "browser", label: "Browser viewer", icon: "file", title: "Your browser's PDF viewer, with its own tools" },
+        ].map((v) => (
+          <button
+            key={v.id}
+            type="button"
+            aria-pressed={view === v.id}
+            onClick={() => onView(v.id)}
+            title={v.title}
+            className={`btn h-7 rounded-md px-2 text-xs ${view === v.id ? "bg-surface text-ink shadow-soft" : "text-muted hover:text-ink"}`}
+          >
+            <Icon name={v.icon} size={14} /> <span className="hidden xl:inline">{v.label}</span>
+          </button>
+        ))}
+      </div>
       <a
         href={url}
         target="_blank"
