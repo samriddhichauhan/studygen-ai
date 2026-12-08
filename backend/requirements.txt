@@ -10,8 +10,9 @@ pydantic==2.14.4
 # PDF text extraction
 pypdf==6.9.2
 
-# Calls to the local Ollama server
+# Calls to the Google Gemini API (REST; no Google SDK needed)
 requests==2.33.1
+python-dotenv==1.2.4          # reads GEMINI_API_KEY from backend/.env
 
 # RAG: local embeddings + vector database
 sentence-transformers==6.3.0  # runs all-MiniLM-L6-v2 on the CPU

@@ -14,8 +14,10 @@ env/
 .pytest_cache/
 
 # ---------- Environment / secrets ----------
+# API keys (GEMINI_API_KEY) live only in backend/.env: never commit it.
 .env
 .env.*
+backend/.env
 !.env.example
 
 # ---------- Uploaded and temporary files ----------
