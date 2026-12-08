@@ -1,11 +1,18 @@
 """Thin client for the local Ollama server."""
 import logging
+import threading
 
 import requests
 
 import config
 
 logger = logging.getLogger("studygen")
+
+# Model calls wait here, in StudyGen, rather than in Ollama's own queue, so the
+# read timeout measures generation only. Otherwise a quiz requested while the
+# summary is being written could time out before the model even starts on it.
+# It also lets a chat question run between the calls of a long quiz.
+_slots = threading.BoundedSemaphore(max(1, config.OLLAMA_MAX_CONCURRENT))
 
 
 class OllamaError(Exception):
@@ -21,22 +28,38 @@ class OllamaError(Exception):
         self.status_code = status_code
 
 
-def call_ollama(prompt: str, stop: list[str] | None = None, temperature: float = 0.2) -> str:
+def call_ollama(
+    prompt: str,
+    stop: list[str] | None = None,
+    temperature: float = 0.2,
+    json_mode: bool = False,
+    max_tokens: int | None = None,
+    read_timeout: float | None = None,
+) -> str:
+    """Generate a completion. json_mode makes Ollama return valid JSON only;
+    max_tokens caps the length of the output; read_timeout overrides
+    OLLAMA_READ_TIMEOUT for calls known to produce long outputs."""
     # Low temperature keeps answers close to the supplied text.
     options = {"temperature": temperature}
     if stop:
         options["stop"] = stop
+    if max_tokens:
+        options["num_predict"] = max_tokens
+    body = {
+        "model": config.OLLAMA_MODEL,
+        "prompt": prompt,
+        "stream": False,
+        "options": options,
+    }
+    if json_mode:
+        body["format"] = "json"
     try:
-        response = requests.post(
-            f"{config.OLLAMA_URL}/api/generate",
-            json={
-                "model": config.OLLAMA_MODEL,
-                "prompt": prompt,
-                "stream": False,
-                "options": options,
-            },
-            timeout=(config.OLLAMA_CONNECT_TIMEOUT, config.OLLAMA_READ_TIMEOUT),
-        )
+        with _slots:
+            response = requests.post(
+                f"{config.OLLAMA_URL}/api/generate",
+                json=body,
+                timeout=(config.OLLAMA_CONNECT_TIMEOUT, read_timeout or config.OLLAMA_READ_TIMEOUT),
+            )
     except requests.exceptions.ConnectionError:
         raise OllamaError(
             "The AI service (Ollama) is not reachable. "

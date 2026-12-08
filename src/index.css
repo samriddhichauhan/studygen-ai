@@ -118,7 +118,6 @@
       text-xs font-medium text-muted;
   }
   .chip-accent { @apply border-accent/20 bg-accent-soft text-accent; }
-  .chip-soon { @apply border-warn/25 bg-warn/10 text-warn; }
 
   .eyebrow { @apply text-xs font-semibold uppercase tracking-[0.12em] text-accent; }
 

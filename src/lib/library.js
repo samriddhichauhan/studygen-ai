@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 // a list endpoint: names, page counts, the cached summary and the chat.
 const KEY = "studygen:library";
 const CHAT_PREFIX = "studygen:chat:";
+const QUIZ_PREFIX = "studygen:quiz:";
 const EVENT = "studygen:library-change";
 
 let cache = null;
@@ -99,6 +100,7 @@ export function removeDocument(id) {
   write(read().filter((d) => d.id !== id));
   try {
     localStorage.removeItem(CHAT_PREFIX + id);
+    localStorage.removeItem(QUIZ_PREFIX + id);
   } catch {
     /* ignore */
   }
@@ -154,6 +156,27 @@ export function saveChat(id, messages) {
     const kept = messages.filter((m) => !m.pending).slice(-100);
     localStorage.setItem(CHAT_PREFIX + id, JSON.stringify(kept));
     window.dispatchEvent(new Event(EVENT));
+  } catch {
+    /* ignore */
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Quiz session (questions + the student's progress), per document
+// ---------------------------------------------------------------------------
+export function loadQuizSession(id) {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(QUIZ_PREFIX + id) || "null");
+    return parsed?.quiz?.questions?.length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveQuizSession(id, session) {
+  try {
+    if (session) localStorage.setItem(QUIZ_PREFIX + id, JSON.stringify(session));
+    else localStorage.removeItem(QUIZ_PREFIX + id);
   } catch {
     /* ignore */
   }

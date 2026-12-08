@@ -2,6 +2,7 @@ import logging
 import os
 import threading
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 import config
 import embeddings
 import rag
+import study_tools
 import vector_store
 from ollama_client import OllamaError
 from pdf_processing import PdfProcessingError
@@ -185,9 +187,48 @@ def document_summary(document_id: str):
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
 
 
+# ---------------------------------------------------------------------------
+# Quiz and key points
+# ---------------------------------------------------------------------------
+_NOT_AVAILABLE = "This document is no longer available. Please upload the PDF again."
+
+
+class QuizRequest(BaseModel):
+    num_questions: Literal[5, 10, 15] = 5
+    difficulty: Literal["easy", "medium", "hard"] = "medium"
+
+
+@app.post("/documents/{document_id}/quiz")
+def document_quiz(document_id: str, data: QuizRequest):
+    """A new multiple-choice quiz from across the whole document."""
+    try:
+        return study_tools.generate_quiz(document_id, data.num_questions, data.difficulty)
+    except vector_store.DocumentNotFound:
+        raise HTTPException(status_code=404, detail=_NOT_AVAILABLE)
+    except OllamaError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    except study_tools.StudyToolError as exc:
+        raise HTTPException(status_code=502, detail=exc.message)
+
+
+@app.post("/documents/{document_id}/key-points")
+def document_key_points(document_id: str, refresh: bool = False):
+    """Revision notes by section: points, definitions, formulas, facts, keywords
+    (cached after the first call; refresh=true extracts them again)."""
+    try:
+        return study_tools.cached_key_points(document_id, refresh=refresh)
+    except vector_store.DocumentNotFound:
+        raise HTTPException(status_code=404, detail=_NOT_AVAILABLE)
+    except OllamaError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+    except study_tools.StudyToolError as exc:
+        raise HTTPException(status_code=502, detail=exc.message)
+
+
 @app.delete("/documents/{document_id}")
 def delete_document(document_id: str):
     if not vector_store.is_valid_document_id(document_id) or not vector_store.delete_document(document_id):
         raise HTTPException(status_code=404, detail="Document not found.")
     rag.forget_document(document_id)
+    study_tools.forget_document(document_id)
     return {"deleted": document_id}

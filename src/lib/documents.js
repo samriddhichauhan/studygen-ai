@@ -79,3 +79,71 @@ export async function deleteDocument(id) {
   await deletePdf(id);
   return doc;
 }
+
+// ---------------------------------------------------------------------------
+// Quiz and key points
+// ---------------------------------------------------------------------------
+const quizInFlight = new Map();
+const startedAt = new Map(); // "quiz:<id>" / "keypoints:<id>" -> Date.now() when started
+
+/** When a running quiz or key-points request started (for the elapsed-time display). */
+export function startedAtFor(kind, id) {
+  return startedAt.get(`${kind}:${id}`) || Date.now();
+}
+
+/**
+ * Generates a new quiz from across the whole document. Several model calls,
+ * so it can take a minute or more; a second call for the same document while
+ * one is running shares it.
+ */
+export function generateQuiz(id, numQuestions, difficulty) {
+  if (quizInFlight.has(id)) return quizInFlight.get(id);
+  const p = apiRequest(`/documents/${id}/quiz`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ num_questions: numQuestions, difficulty }),
+  })
+    .catch((err) => {
+      if (err.status === 404) updateDocument(id, { expired: true });
+      throw err;
+    })
+    .finally(() => {
+      quizInFlight.delete(id);
+      startedAt.delete(`quiz:${id}`);
+    });
+  quizInFlight.set(id, p);
+  startedAt.set(`quiz:${id}`, Date.now());
+  return p;
+}
+
+export function quizInProgress(id) {
+  return quizInFlight.get(id) || null;
+}
+
+const keyPointsInFlight = new Map();
+
+/** Extracts (or fetches the server's cached) key points and stores them in the library. */
+export function requestKeyPoints(id, { refresh = false } = {}) {
+  if (keyPointsInFlight.has(id)) return keyPointsInFlight.get(id);
+  updateDocument(id, { keyPointsError: "" });
+  const p = apiRequest(`/documents/${id}/key-points${refresh ? "?refresh=true" : ""}`, { method: "POST" })
+    .then((data) => {
+      updateDocument(id, { keyPoints: data, keyPointsError: "", keyPointsAt: Date.now() });
+      return data;
+    })
+    .catch((err) => {
+      updateDocument(id, { keyPointsError: err.message, ...(err.status === 404 ? { expired: true } : {}) });
+      throw err;
+    })
+    .finally(() => {
+      keyPointsInFlight.delete(id);
+      startedAt.delete(`keypoints:${id}`);
+    });
+  keyPointsInFlight.set(id, p);
+  startedAt.set(`keypoints:${id}`, Date.now());
+  return p;
+}
+
+export function keyPointsInProgress(id) {
+  return keyPointsInFlight.get(id) || null;
+}

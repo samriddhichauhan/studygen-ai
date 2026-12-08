@@ -115,23 +115,23 @@ function FirstRun() {
         <ul className="mt-5 space-y-5">
           <Capability icon="sparkles" title="Get the summary" body="A section-by-section overview of the whole document." />
           <Capability icon="chat" title="Ask your tutor" body="Questions answered from your PDF, with page references." />
-          <Capability icon="quiz" title="Quiz yourself" body="Practice questions from your material." soon />
-          <Capability icon="bulb" title="Revise key points" body="Definitions, formulas and facts in one place." soon />
+          <Capability icon="quiz" title="Quiz yourself" body="5, 10 or 15 questions, easy to hard, from your material." />
+          <Capability icon="bulb" title="Revise key points" body="Ideas, definitions, formulas and facts, by topic." />
         </ul>
       </section>
     </div>
   );
 }
 
-function Capability({ icon, title, body, soon }) {
+function Capability({ icon, title, body }) {
   return (
     <li className="flex gap-3.5">
-      <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl ${soon ? "bg-sunken text-subtle" : "bg-accent-soft text-accent"}`}>
+      <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
         <Icon name={icon} size={17} />
       </span>
       <div>
         <p className="flex items-center gap-2 font-medium">
-          {title} {soon && <span className="chip chip-soon !py-0 text-[11px]">Soon</span>}
+          {title}
         </p>
         <p className="text-sm text-muted">{body}</p>
       </div>
@@ -173,10 +173,10 @@ function ContinueCard({ doc }) {
           <Icon name="sparkles" /> {doc.summary ? "Read summary" : "Summarise"}
         </Link>
         <Link to={`/study/${doc.id}?tab=quiz`} className="btn btn-ghost btn-md">
-          <Icon name="quiz" /> Quiz <span className="chip chip-soon !py-0 text-[11px]">Soon</span>
+          <Icon name="quiz" /> Take a quiz
         </Link>
         <Link to={`/study/${doc.id}?tab=keypoints`} className="btn btn-ghost btn-md">
-          <Icon name="bulb" /> Key points <span className="chip chip-soon !py-0 text-[11px]">Soon</span>
+          <Icon name="bulb" /> Key points
         </Link>
       </div>
     </section>

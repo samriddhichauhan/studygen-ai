@@ -10,13 +10,14 @@ import { displayName, plural } from "../lib/format";
 import PdfViewer from "../features/workspace/PdfViewer";
 import SummaryPanel from "../features/workspace/SummaryPanel";
 import ChatPanel from "../features/workspace/ChatPanel";
-import ComingSoonPanel from "../features/workspace/ComingSoonPanel";
+import QuizPanel from "../features/quiz/QuizPanel";
+import KeyPointsPanel from "../features/keypoints/KeyPointsPanel";
 
 const TABS = [
   { id: "summary", label: "Summary", icon: "sparkles" },
   { id: "chat", label: "Chat", icon: "chat" },
-  { id: "quiz", label: "Quiz", icon: "quiz", soon: true },
-  { id: "keypoints", label: "Key points", icon: "bulb", soon: true },
+  { id: "quiz", label: "Quiz", icon: "quiz" },
+  { id: "keypoints", label: "Key points", icon: "bulb" },
 ];
 
 export default function Workspace() {
@@ -194,7 +195,6 @@ function StudyView({ doc }) {
                 >
                   <Icon name={t.icon} size={16} className={tab === t.id ? "text-accent" : ""} />
                   {t.label}
-                  {t.soon && <span className="rounded-full bg-warn/10 px-1.5 text-[10px] font-semibold uppercase tracking-wide text-warn">Soon</span>}
                 </button>
               ))}
             </nav>
@@ -204,8 +204,8 @@ function StudyView({ doc }) {
               <SummaryPanel doc={doc} loading={summarizing} onRetry={summarize} onPage={goToPage} onAsk={() => setTab("chat")} />
             )}
             {tab === "chat" && <ChatPanel doc={doc} onPage={goToPage} />}
-            {tab === "quiz" && <ComingSoonPanel feature="quiz" onAsk={() => setTab("chat")} />}
-            {tab === "keypoints" && <ComingSoonPanel feature="keypoints" onAsk={() => setTab("chat")} />}
+            {tab === "quiz" && <QuizPanel doc={doc} onPage={goToPage} />}
+            {tab === "keypoints" && <KeyPointsPanel doc={doc} onPage={goToPage} />}
           </div>
         </section>
       </div>

@@ -115,16 +115,36 @@ export default function Home() {
             </Feature>
             <Feature
               icon="quiz"
-              soon
-              title="Personalised quizzes"
-              body="Multiple-choice questions written from your material, with explanations for every answer. Coming soon."
-            />
+              title="Quizzes from your material"
+              body="5, 10 or 15 multiple-choice questions at the difficulty you choose, written from your PDF, with an explanation and page for every answer."
+            >
+              <div className="space-y-1.5 text-[13px]">
+                <div className="flex items-center gap-2 rounded-lg border border-success/50 bg-success/10 px-3 py-1.5">
+                  <span className="grid h-5 w-5 place-items-center rounded bg-success text-white">
+                    <Icon name="check" size={12} strokeWidth={2.6} />
+                  </span>
+                  The option your notes support
+                </div>
+                <div className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-1.5 text-muted">
+                  <span className="grid h-5 w-5 place-items-center rounded border border-line text-[11px]">B</span>
+                  A plausible distractor
+                </div>
+              </div>
+            </Feature>
             <Feature
               icon="bulb"
-              soon
               title="Key points & revision notes"
-              body="Definitions, formulas and must-know facts pulled into one place for last-minute revision. Coming soon."
-            />
+              body="Key ideas, definitions, formulas and important facts from the whole document, organised by topic, each linked to its page."
+            >
+              <div className="space-y-2 text-[13px]">
+                <p>
+                  <span className="font-semibold">Velocity</span>
+                  <span className="text-muted">: rate of change of displacement</span>{" "}
+                  <span className="font-medium text-accent">p.4</span>
+                </p>
+                <p className="w-fit rounded-md border border-line bg-surface px-2 py-0.5 font-mono">v = d / t</p>
+              </div>
+            </Feature>
           </div>
         </div>
       </section>
@@ -148,7 +168,7 @@ export default function Home() {
               {
                 icon: "target",
                 title: "Master",
-                body: "Follow up until it clicks, and jump straight to the source page to read it in context.",
+                body: "Quiz yourself, revise the key points, and jump straight to the source page whenever you're unsure.",
               },
             ].map((s, i) => (
               <li key={s.title} className="card relative p-6">
@@ -226,22 +246,15 @@ function SectionHeading({ eyebrow, title, body }) {
   );
 }
 
-function Feature({ icon, title, body, soon, children }) {
+function Feature({ icon, title, body, children }) {
   return (
-    <div className={`card flex flex-col p-6 sm:p-7 ${soon ? "bg-surface/60 shadow-none" : "card-hover"}`}>
-      <div className="flex items-center justify-between">
-        <span
-          className={`grid h-10 w-10 place-items-center rounded-xl ${
-            soon ? "bg-sunken text-subtle" : "bg-accent-soft text-accent"
-          }`}
-        >
-          <Icon name={icon} />
-        </span>
-        {soon ? <span className="chip chip-soon">Coming soon</span> : <span className="chip chip-accent">Available</span>}
-      </div>
+    <div className="card card-hover flex flex-col p-6 sm:p-7">
+      <span className="grid h-10 w-10 place-items-center rounded-xl bg-accent-soft text-accent">
+        <Icon name={icon} />
+      </span>
       <h3 className="mt-5 text-lg font-semibold">{title}</h3>
       <p className="mt-1.5 text-[15px] leading-6 text-muted">{body}</p>
-      {children && <div className="mt-6 rounded-xl border border-line bg-sunken/60 p-4">{children}</div>}
+      {children && <div className="mt-auto pt-6"><div className="rounded-xl border border-line bg-sunken/60 p-4">{children}</div></div>}
     </div>
   );
 }

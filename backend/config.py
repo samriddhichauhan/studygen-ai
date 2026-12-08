@@ -18,6 +18,9 @@ OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "phi")
 OLLAMA_CONNECT_TIMEOUT = _float("OLLAMA_CONNECT_TIMEOUT", 5)
 OLLAMA_READ_TIMEOUT = _float("OLLAMA_READ_TIMEOUT", 120)
+# Model calls sent to Ollama at the same time. 1 suits CPUs and low-memory
+# machines; raise it only if Ollama runs with OLLAMA_NUM_PARALLEL > 1.
+OLLAMA_MAX_CONCURRENT = _int("OLLAMA_MAX_CONCURRENT", 1)
 
 # ---- Uploads ----
 MAX_UPLOAD_MB = _int("MAX_UPLOAD_MB", 20)
@@ -42,6 +45,25 @@ MAX_CONTEXT_CHARS = _int("MAX_CONTEXT_CHARS", 3500)
 # ---- Summary ----
 SUMMARY_MAX_SECTIONS = _int("SUMMARY_MAX_SECTIONS", 4)
 SUMMARY_SECTION_CHARS = _int("SUMMARY_SECTION_CHARS", 3000)
+
+# Quiz questions and key points are long structured outputs; on a slow CPU
+# one call can take minutes, so they get their own, longer limit.
+STUDY_READ_TIMEOUT = _float("STUDY_READ_TIMEOUT", 300)
+
+# ---- Quiz ----
+QUIZ_PASSAGE_CHARS = _int("QUIZ_PASSAGE_CHARS", 1600)      # study text per generation call
+QUIZ_QUESTIONS_PER_CALL = _int("QUIZ_QUESTIONS_PER_CALL", 3)
+# Check each question by having the model answer it from the passage
+# (one short extra call per question; drops questions whose answer is wrong).
+QUIZ_ANSWER_CHECK = os.getenv("QUIZ_ANSWER_CHECK", "1") not in ("0", "false", "no")
+
+# ---- Key points ----
+KEYPOINTS_MAX_SECTIONS = _int("KEYPOINTS_MAX_SECTIONS", 6)
+KEYPOINTS_SECTION_CHARS = _int("KEYPOINTS_SECTION_CHARS", 2500)
+
+# A generated statement is kept only if it is this similar (cosine) to some
+# chunk of the document, so general-knowledge filler is dropped.
+STUDY_MIN_SUPPORT = _float("STUDY_MIN_SUPPORT", 0.35)
 
 # ---- CORS ----
 FRONTEND_ORIGINS = [
