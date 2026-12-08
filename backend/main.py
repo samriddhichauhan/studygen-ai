@@ -130,9 +130,16 @@ def upload_pdf(file: UploadFile = File(...), summarize: bool = True):
 # ---------------------------------------------------------------------------
 # Ask (AI chat)
 # ---------------------------------------------------------------------------
+class ChatTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    text: str = Field(..., max_length=8000)
+
+
 class AskRequest(BaseModel):
     question: str = Field(..., max_length=2000)
     document_id: str | None = None
+    # Recent messages, so follow-up questions ("why?", "explain that") make sense.
+    history: list[ChatTurn] = Field(default_factory=list, max_length=20)
     # Deprecated: raw text from older frontends that do not send document_id.
     context: str = ""
 
@@ -145,7 +152,8 @@ def ask(data: AskRequest):
 
     try:
         if data.document_id:
-            return rag.answer_question(data.document_id, question)
+            history = [turn.model_dump() for turn in data.history]
+            return rag.answer_question(data.document_id, question, history)
         if data.context.strip():
             answer = rag.answer_from_context(data.context, question)
             return {"answer": answer, "sources": [], "pages": []}

@@ -139,6 +139,50 @@ def test_chat_makes_one_model_call_per_question(client, monkeypatch):
     assert len(calls) == 1
 
 
+def test_follow_up_question_uses_the_conversation(client, fake_model):
+    """'Why did it shrink so much?' only makes sense after the glacier question."""
+    doc_id = upload(client, study_guide_pdf(30)).json()["document_id"]
+    first, page, _ = QUESTIONS["beginning"]
+    history = [
+        {"role": "user", "text": first},
+        {"role": "assistant", "text": "It retreated 412 metres between 1990 and 2020 (page 2)."},
+    ]
+    prompts.clear()
+    r = client.post("/ask", json={"document_id": doc_id, "question": "Why did it shrink so much?", "history": history})
+    assert r.status_code == 200
+    assert page in r.json()["pages"], "the follow-up finds the page the conversation is about"
+    assert len(prompts) == 1, "a follow-up still costs one model call"
+    assert "Conversation so far:" in prompts[0]
+    assert f"Student: {first}" in prompts[0]
+    assert "Tutor: It retreated 412 metres" in prompts[0]
+    assert NEEDLES[page].split(",")[0] in prompts[0]
+
+
+def test_only_recent_history_is_sent_to_the_model(client, fake_model):
+    doc_id = upload(client, study_guide_pdf(30)).json()["document_id"]
+    history = [{"role": "user" if i % 2 == 0 else "assistant", "text": f"message number {i}"} for i in range(12)]
+    history[-1]["text"] = "A" * 3000
+    prompts.clear()
+    client.post("/ask", json={"document_id": doc_id, "question": QUESTIONS["end"][0], "history": history})
+    assert "message number 5" not in prompts[0]
+    assert "message number 6" in prompts[0] and "message number 10" in prompts[0]
+    assert "A" * rag.HISTORY_ANSWER_CHARS in prompts[0] and "A" * (rag.HISTORY_ANSWER_CHARS + 1) not in prompts[0]
+
+
+def test_question_without_history_has_no_conversation_section(client, fake_model):
+    doc_id = upload(client, study_guide_pdf(30)).json()["document_id"]
+    prompts.clear()
+    client.post("/ask", json={"document_id": doc_id, "question": QUESTIONS["middle"][0], "history": []})
+    assert "Conversation so far" not in prompts[0]
+
+
+def test_history_is_validated(client):
+    bad = {"document_id": "a" * 32, "question": "why?", "history": [{"role": "system", "text": "hi"}]}
+    assert client.post("/ask", json=bad).status_code == 422
+    too_many = {"document_id": "a" * 32, "question": "why?", "history": [{"role": "user", "text": "x"}] * 21}
+    assert client.post("/ask", json=too_many).status_code == 422
+
+
 def test_unknown_document_is_404(client):
     r = client.post("/ask", json={"document_id": "f" * 32, "question": "hello"})
     assert r.status_code == 404

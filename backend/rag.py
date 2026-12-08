@@ -152,16 +152,67 @@ def retrieve(document_id: str, question: str, k: int | None = None) -> list[dict
     return selected
 
 
-def build_prompt(question: str, hits: list[dict]) -> str:
+# Follow-up questions: how much of the recent conversation is used.
+HISTORY_TURNS = 6  # messages (3 questions and their answers)
+HISTORY_ANSWER_CHARS = 500
+
+
+def recent_history(history: list[dict] | None) -> list[dict]:
+    """The last few well-formed chat messages, with answers shortened."""
+    turns = []
+    for turn in (history or [])[-HISTORY_TURNS:]:
+        text = " ".join(str(turn.get("text", "")).split())
+        if turn.get("role") not in ("user", "assistant") or not text:
+            continue
+        if turn["role"] == "assistant":
+            text = text[:HISTORY_ANSWER_CHARS]
+        turns.append({"role": turn["role"], "text": text[:1000]})
+    return turns
+
+
+def retrieve_for_chat(document_id: str, question: str, history: list[dict]) -> list[dict]:
+    """Chunks for the question; for a follow-up, also for the question in context.
+
+    "Why does that happen?" alone finds little, so the previous question is
+    added to a second, local search. Chunks for the question itself come first,
+    so changing the topic still works. No extra model call is made.
+    """
+    hits = retrieve(document_id, question)
+    previous = [t["text"] for t in history if t["role"] == "user"]
+    if not previous:
+        return hits
+    seen = {h["chunk_index"] for h in hits}
+    used = sum(len(h["text"]) for h in hits)
+    for hit in retrieve(document_id, f"{previous[-1]} {question}"):
+        if hit["chunk_index"] in seen:
+            continue
+        if hits and used + len(hit["text"]) > config.MAX_CONTEXT_CHARS:
+            break
+        hits.append(hit)
+        seen.add(hit["chunk_index"])
+        used += len(hit["text"])
+    return hits
+
+
+def build_prompt(question: str, hits: list[dict], history: list[dict] | None = None) -> str:
     # Excerpts in page order read more naturally than in score order.
     ordered = sorted(hits, key=lambda h: h["chunk_index"])
     excerpts = "\n\n".join(f"[Page {h['page']}]\n{h['text']}" for h in ordered)
+    conversation = ""
+    if history:
+        lines = "\n".join(f"{'Student' if t['role'] == 'user' else 'Tutor'}: {t['text']}" for t in history)
+        conversation = (
+            f"Conversation so far:\n{lines}\n\n"
+            'The question may refer to the conversation (like "it" or "explain that more simply"). '
+            "Use the conversation only to understand what is being asked; take every fact from the excerpts.\n\n"
+        )
     return (
         "Read the document excerpts and answer the question in one or two full sentences, "
         "using only facts from the excerpts and naming the page, like (page 3). Do not use "
         f'outside knowledge. If the excerpts do not answer it, say "{NOT_FOUND_ANSWER}" '
         f"{PLAIN_TEXT}\n\n"
         f"Excerpts:\n{excerpts}\n\n"
+        f"{conversation}"
         f"Question: {question}"
     )
 
@@ -177,13 +228,17 @@ def _sources(hits: list[dict]) -> list[dict]:
     ]
 
 
-def answer_question(document_id: str, question: str) -> dict:
-    """Raises vector_store.DocumentNotFound and gemini_client.AIError."""
-    hits = retrieve(document_id, question)
+def answer_question(document_id: str, question: str, history: list[dict] | None = None) -> dict:
+    """Raises vector_store.DocumentNotFound and gemini_client.AIError.
+
+    `history` is the recent chat ([{"role": "user" | "assistant", "text": ...}])
+    so follow-up questions are understood. Still one model call per question."""
+    history = recent_history(history)
+    hits = retrieve_for_chat(document_id, question, history)
     if not hits:
         return {"answer": NOT_FOUND_ANSWER, "sources": [], "pages": []}
 
-    prompt = build_prompt(question, hits)
+    prompt = build_prompt(question, hits, history)
     answer = plain_math(call_model(prompt))
     if "couldn't find that in the document" in answer.lower():
         return {"answer": NOT_FOUND_ANSWER, "sources": [], "pages": []}
