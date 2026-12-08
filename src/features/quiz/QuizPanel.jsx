@@ -190,8 +190,8 @@ function Setup({ doc, settings, onSettings, onGenerate, error, canResume, onResu
         </div>
       )}
       <p className="mt-4 text-[13px] text-subtle">
-        The AI runs on your computer, so this takes a while: roughly{" "}
-        {settings.count === 5 ? "2–8 minutes" : settings.count === 10 ? "4–15 minutes" : "6–20 minutes"}, depending on its speed.
+        Usually takes {settings.count === 5 ? "under 30 seconds" : "about a minute"}. Each quiz uses a few requests from the
+        free Gemini quota.
       </p>
     </div>
   );
@@ -218,8 +218,7 @@ function Generating({ count, difficulty, since }) {
         ))}
       </div>
       <p className="mt-6 text-center text-[13px] text-subtle">
-        <Elapsed since={since} /> · You can keep reading the PDF; the quiz will be here when it's ready. Chat answers wait
-        until it finishes, because the AI works on one task at a time.
+        <Elapsed since={since} /> · You can keep reading or chatting; the quiz will be here when it's ready.
       </p>
     </div>
   );

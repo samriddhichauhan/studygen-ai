@@ -18,7 +18,7 @@ export default function Upload() {
         {[
           { icon: "file", title: "Text-based PDFs", body: "Notes, slides, chapters, papers" },
           { icon: "layers", title: "Up to 1,000 pages", body: "Every page is searchable" },
-          { icon: "shield", title: "Stays on your machine", body: "Cleared after 24 hours" },
+          { icon: "shield", title: "Stored on your machine", body: "Text sent to Gemini to answer" },
         ].map((t) => (
           <li key={t.title} className="flex items-start gap-3 rounded-xl px-3 py-2.5">
             <Icon name={t.icon} size={18} className="mt-0.5 text-accent" />

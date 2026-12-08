@@ -153,7 +153,7 @@ function Sidebar({ collapsed = false, onToggle, onClose }) {
         {!collapsed && (
           <div className="mb-2 flex items-start gap-2 rounded-lg px-2.5 py-2 text-[12px] leading-4 text-subtle">
             <Icon name="shield" size={15} className="mt-px" />
-            <span>Runs on your computer. Your PDFs never leave it.</span>
+            <span>AI by Google Gemini. Document text is sent to Google to answer.</span>
           </div>
         )}
         <div className={`flex items-center ${collapsed ? "flex-col gap-1" : "justify-between"}`}>

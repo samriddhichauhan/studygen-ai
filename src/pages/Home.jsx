@@ -67,7 +67,7 @@ export default function Home() {
                 Explore features
               </a>
             </div>
-            <p className="mt-4 text-[13px] text-subtle">Free · No account · Runs on your own computer</p>
+            <p className="mt-4 text-[13px] text-subtle">Free · No account · Powered by Google Gemini</p>
           </div>
 
           <ProductPreview />
@@ -196,14 +196,15 @@ export default function Home() {
           <div className="relative grid items-center gap-10 md:grid-cols-[1.3fr_1fr]">
             <div>
               <span className="inline-flex items-center gap-2 text-sm font-medium opacity-80">
-                <Icon name="shield" size={16} /> Private by design
+                <Icon name="shield" size={16} /> Clear about your data
               </span>
               <h2 className="mt-3 text-3xl font-semibold leading-tight sm:text-4xl">
-                Your notes stay on your computer.
+                Your files stay on your computer.
               </h2>
               <p className="mt-4 max-w-lg text-[15px] leading-7 opacity-75">
-                StudyGen runs the AI model, the search index and your documents locally. No paid APIs, no uploads to
-                the cloud, no account. Indexed documents are cleared automatically after 24 hours.
+                Your PDFs and their search index stay on your computer and are cleared automatically after 24 hours.
+                To write summaries, answers, quizzes and notes, the relevant text is sent to Google's Gemini API (free
+                tier). Don't upload documents you can't share with Google.
               </p>
             </div>
             <div className="flex flex-col gap-3 md:items-end">
@@ -229,7 +230,7 @@ export default function Home() {
             <a href="#how" className="hover:text-ink">How it works</a>
             <Link to="/dashboard" className="hover:text-ink">Dashboard</Link>
           </nav>
-          <p className="text-subtle">Built for students · Runs locally</p>
+          <p className="text-subtle">Built for students · Powered by Google Gemini</p>
         </div>
       </footer>
     </div>

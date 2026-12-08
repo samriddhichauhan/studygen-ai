@@ -116,7 +116,7 @@ export default function KeyPointsPanel({ doc, onPage }) {
             <Icon name="sparkles" /> {doc.keyPointsError ? "Try again" : "Extract key points"}
           </button>
           <p className="mt-3 text-[13px] text-subtle">
-            The AI runs on your computer, so this takes a while: about 1–2 minutes per chapter or section, up to six.
+            Usually takes about a minute: one request per chapter or section, up to six.
           </p>
         </div>
       )}
@@ -153,8 +153,7 @@ function Extracting({ pages, since }) {
         ))}
       </div>
       <p className="mt-6 text-center text-[13px] text-subtle">
-        <Elapsed since={since} /> · You can keep reading the PDF meanwhile. Chat answers wait until this finishes, because
-        the AI works on one task at a time.
+        <Elapsed since={since} /> · You can keep reading or chatting meanwhile.
       </p>
     </div>
   );
