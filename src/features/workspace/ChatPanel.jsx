@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import Icon from "../../components/Icon";
 import CopyButton from "./CopyButton";
+import SaveButton from "../saved/SaveButton";
 import { apiRequest } from "../../api";
 import { loadChat, saveChat, updateDocument } from "../../lib/library";
 import { Markdown } from "../../lib/markdown";
+import { chatHistory } from "./chatHistory";
 
 const SUGGESTIONS = [
   "Explain the main ideas in simple words",
@@ -12,6 +14,9 @@ const SUGGESTIONS = [
   "Give me an example of the hardest concept",
   "What would be likely exam questions?",
 ];
+
+// Shown under the latest answer; they only make sense with the conversation.
+const FOLLOW_UPS = ["Explain that more simply", "Give me an example", "Why is that important?"];
 
 let nextId = 1;
 const newId = () => `${Date.now()}-${nextId++}`;
@@ -23,8 +28,11 @@ export default function ChatPanel({ doc, onPage }) {
   const [busy, setBusy] = useState(false);
   const scroller = useRef(null);
   const textarea = useRef(null);
+  // The latest messages, for questions asked from a timer (retry).
+  const messagesRef = useRef(messages);
 
   useEffect(() => {
+    messagesRef.current = messages;
     saveChat(doc.id, messages);
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" });
   }, [doc.id, messages]);
@@ -40,6 +48,7 @@ export default function ChatPanel({ doc, onPage }) {
   async function ask(question) {
     const q = question.trim();
     if (!q || busy || doc.expired) return;
+    const history = chatHistory(messagesRef.current);
     setInput("");
     setBusy(true);
     const pendingId = newId();
@@ -53,7 +62,7 @@ export default function ChatPanel({ doc, onPage }) {
       const data = await apiRequest("/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ document_id: doc.id, question: q }),
+        body: JSON.stringify({ document_id: doc.id, question: q, history }),
       });
       setMessages((m) =>
         m.map((x) =>
@@ -87,6 +96,9 @@ export default function ChatPanel({ doc, onPage }) {
   }
 
   const empty = messages.length === 0;
+  const last = messages[messages.length - 1];
+  const canFollowUp =
+    !busy && !doc.expired && last?.role === "assistant" && last.text && !last.error && last.sources?.length > 0;
 
   return (
     <div className="flex h-full flex-col">
@@ -95,12 +107,33 @@ export default function ChatPanel({ doc, onPage }) {
           <Welcome doc={doc} onPick={ask} />
         ) : (
           <div className="mx-auto max-w-2xl space-y-6 px-4 py-6 sm:px-6">
-            {messages.map((m) =>
+            {messages.map((m, i) =>
               m.role === "user" ? (
                 <UserBubble key={m.id} text={m.text} />
               ) : (
-                <TutorMessage key={m.id} msg={m} onPage={onPage} onRetry={() => retry(m)} />
+                <TutorMessage
+                  key={m.id}
+                  msg={m}
+                  docId={doc.id}
+                  question={messages[i - 1]?.role === "user" ? messages[i - 1].text : ""}
+                  onPage={onPage}
+                  onRetry={() => retry(m)}
+                />
               )
+            )}
+            {canFollowUp && (
+              <div className="flex animate-fade-in flex-wrap gap-1.5 pl-11" aria-label="Follow-up questions">
+                {FOLLOW_UPS.map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => ask(f)}
+                    className="rounded-full border border-line bg-surface px-3 py-1.5 text-[13px] text-muted transition hover:border-accent/40 hover:text-accent active:scale-95"
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
         )}
@@ -150,7 +183,9 @@ export default function ChatPanel({ doc, onPage }) {
             </form>
           )}
           <div className="mt-2 flex items-center justify-between px-1 text-[12px] text-subtle">
-            <span>Answers come only from this PDF. Check important facts on the cited page.</span>
+            <span>
+              Answers come only from this PDF. Follow-up questions remember your last few questions.
+            </span>
             {!empty && (
               <button type="button" onClick={clear} disabled={busy} className="rounded px-1 hover:text-ink">
                 Clear chat
@@ -203,7 +238,7 @@ function UserBubble({ text }) {
   );
 }
 
-function TutorMessage({ msg, onPage, onRetry }) {
+function TutorMessage({ msg, docId, question, onPage, onRetry }) {
   const [showExcerpts, setShowExcerpts] = useState(false);
   const pages = [...new Set((msg.sources || []).map((s) => s.page))].sort((a, b) => a - b);
 
@@ -258,7 +293,11 @@ function TutorMessage({ msg, onPage, onRetry }) {
                   <Icon name="chevronDown" size={13} className={`transition ${showExcerpts ? "rotate-180" : ""}`} />
                 </button>
               )}
-              <span className="ml-auto">
+              <span className="ml-auto flex items-center gap-0.5">
+                <SaveButton
+                  docId={docId}
+                  item={{ id: `answer-${msg.id}`, kind: "answer", question, text: msg.text, pages }}
+                />
                 <CopyButton text={msg.text} label="Copy answer" compact />
               </span>
             </div>
