@@ -1,5 +1,6 @@
-"""Retrieval-Augmented Generation: ingest PDFs, retrieve chunks, answer with Ollama."""
+"""Retrieval-Augmented Generation: ingest PDFs, retrieve chunks, answer with Gemini."""
 import logging
+import re
 import math
 import threading
 import time
@@ -12,12 +13,21 @@ import embeddings
 import vector_store
 from chunking import chunk_pages
 from keyword_search import BM25
-from ollama_client import call_ollama
+from gemini_client import call_model
 from pdf_processing import ExtractedDocument, extract_pdf
 
 logger = logging.getLogger("studygen")
 
 NOT_FOUND_ANSWER = "I couldn't find that in the document."
+
+# The frontend renders simple Markdown but not LaTeX, which Gemini likes to use.
+PLAIN_TEXT = "Write any formula as plain text, like W = m * g, without LaTeX or $ signs."
+
+
+def plain_math(text: str) -> str:
+    """Remove LaTeX inline-math markers the model may still add: "$W = m * g$" -> "W = m * g"."""
+    text = re.sub(r"\$\$?([^$\n]{1,200}?)\$\$?", r"\1", text)
+    return text.replace("\\times", "×").replace("\\cdot", "·")
 
 
 # ---------------------------------------------------------------------------
@@ -146,29 +156,14 @@ def build_prompt(question: str, hits: list[dict]) -> str:
     # Excerpts in page order read more naturally than in score order.
     ordered = sorted(hits, key=lambda h: h["chunk_index"])
     excerpts = "\n\n".join(f"[Page {h['page']}]\n{h['text']}" for h in ordered)
-    # Ollama wraps this in the model's own chat template, so the prompt must not
-    # end with its own "Answer:" cue: phi then stops mid-sentence.
     return (
         "Read the document excerpts and answer the question in one or two full sentences, "
         "using only facts from the excerpts and naming the page, like (page 3). Do not use "
-        f'outside knowledge. If the excerpts do not answer it, say "{NOT_FOUND_ANSWER}"\n\n'
+        f'outside knowledge. If the excerpts do not answer it, say "{NOT_FOUND_ANSWER}" '
+        f"{PLAIN_TEXT}\n\n"
         f"Excerpts:\n{excerpts}\n\n"
         f"Question: {question}"
     )
-
-
-# Small models sometimes keep writing after the answer (even inventing a next
-# "User:" turn); cut them off there. Passing `stop` to Ollama replaces the
-# model's own stop words, so the chat-template markers are repeated here.
-ANSWER_STOP = [
-    "\n\n\n", "\nQuestion:", "\nExcerpts:",
-    "User:", "Assistant:", "System:", "<|user|>", "<|end|>",
-]
-
-
-def looks_unfinished(answer: str) -> bool:
-    """phi occasionally stops mid-sentence ("...an average of only")."""
-    return not answer.rstrip().endswith((".", "!", "?", ")", '"', "'", "]", "*"))
 
 
 def _sources(hits: list[dict]) -> list[dict]:
@@ -183,18 +178,13 @@ def _sources(hits: list[dict]) -> list[dict]:
 
 
 def answer_question(document_id: str, question: str) -> dict:
-    """Raises vector_store.DocumentNotFound and ollama_client.OllamaError."""
+    """Raises vector_store.DocumentNotFound and gemini_client.AIError."""
     hits = retrieve(document_id, question)
     if not hits:
         return {"answer": NOT_FOUND_ANSWER, "sources": [], "pages": []}
 
     prompt = build_prompt(question, hits)
-    answer = call_ollama(prompt, stop=ANSWER_STOP)
-    if looks_unfinished(answer):
-        # One retry with a different sample; keep the longer, finished one.
-        retry = call_ollama(prompt, stop=ANSWER_STOP, temperature=0.6)
-        if not looks_unfinished(retry) or len(retry) > len(answer):
-            answer = retry
+    answer = plain_math(call_model(prompt))
     if "couldn't find that in the document" in answer.lower():
         return {"answer": NOT_FOUND_ANSWER, "sources": [], "pages": []}
 
@@ -215,7 +205,7 @@ Text:
 
 Question: {question}
 Answer:"""
-    return call_ollama(prompt)
+    return call_model(prompt)
 
 
 # ---------------------------------------------------------------------------
@@ -278,9 +268,9 @@ def summarize_document(document_id: str) -> str:
         text = _representative_text(section, config.SUMMARY_SECTION_CHARS)
         prompt = (
             f"Summarize this part of a document ({pages}) in 3 to 5 simple bullet points. "
-            f"Use only the text given.\n\nText:\n{text}"
+            f"Use only the text given. Reply with the bullet points only. {PLAIN_TEXT}\n\nText:\n{text}"
         )
-        notes.append((pages, call_ollama(prompt)))
+        notes.append((pages, plain_math(call_model(prompt))))
 
     if len(notes) == 1:
         return notes[0][1]
@@ -288,7 +278,7 @@ def summarize_document(document_id: str) -> str:
     combined = "\n\n".join(f"Notes on {pages}:\n{note}" for pages, note in notes)
     prompt = (
         "Combine these notes into one summary of the whole document as 5 to 8 simple "
-        "bullet points for a student. Use only the notes given.\n\n"
+        f"bullet points for a student. Use only the notes given. Reply with the bullet points only. {PLAIN_TEXT}\n\n"
         f"{combined}"
     )
-    return call_ollama(prompt)
+    return plain_math(call_model(prompt))
