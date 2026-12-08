@@ -26,7 +26,7 @@ import numpy as np
 import config
 import embeddings
 import vector_store
-from ollama_client import call_ollama
+from gemini_client import call_model
 from rag import _representative_text
 
 logger = logging.getLogger("studygen")
@@ -202,20 +202,59 @@ def answer_check(question: dict, passage: list[dict]) -> bool:
     short call. Writing a question and answering one are different tasks;
     when the two disagree the intended answer is usually not what the text
     says (found with real PDFs: an answer the text explicitly negated)."""
-    output = call_ollama(
+    output = call_model(
         _answer_prompt(question, passage), temperature=0.0, max_tokens=12,
         read_timeout=config.STUDY_READ_TIMEOUT,
     )
-    # Small models reply "C", "C) ...", or "The correct option is B) ...".
-    reply = output.strip()
+    letter = _letter(output)
+    if letter is None:
+        return True  # no usable reply: the other checks stand
+    return "ABCD".index(letter) == question["answer"]
+
+
+def _letter(reply) -> str | None:
+    """The option letter in a reply such as "C", "C) ..." or "The correct option is B) ..."."""
+    reply = _as_text(reply).strip()
     match = (
         re.match(r"\(?([A-D])(?:\)|\.|:|\s|$)", reply)
         or re.search(r"\b([A-D])\)", reply)
         or re.search(r"\b(?:option|answer) is:?\s*\(?([A-D])\b", reply, re.I)
     )
-    if not match:
-        return True  # no usable reply: the other checks stand
-    return "ABCD".index(match.group(1)) == question["answer"]
+    return match.group(1) if match else None
+
+
+def _batch_answer_prompt(questions: list[dict], passage: list[dict]) -> str:
+    text = "\n".join(r["text"] for r in passage)
+    blocks = []
+    for n, q in enumerate(questions, start=1):
+        options = "\n".join(f"{'ABCD'[i]}) {o}" for i, o in enumerate(q["options"]))
+        blocks.append(f"Question {n}: {q['question']}\n{options}")
+    return (
+        "Answer each quiz question using ONLY the study text. Read the text carefully: "
+        "it may say something is NOT the case.\n\n"
+        f"Study text:\n{text}\n\n" + "\n\n".join(blocks) + "\n\n"
+        'Reply with JSON only: {"answers": ["<letter for question 1>", ...]}, '
+        "one letter (A-D) per question, in order."
+    )
+
+
+def answer_check_batch(questions: list[dict], passage: list[dict]) -> list[bool]:
+    """answer_check for several questions in ONE model call (saves quota)."""
+    if not questions:
+        return []
+    output = call_model(
+        _batch_answer_prompt(questions, passage), json_mode=True, temperature=0.0,
+        max_tokens=20 * len(questions) + 40, read_timeout=config.STUDY_READ_TIMEOUT,
+    )
+    data = parse_json(output)
+    answers = data.get("answers") if isinstance(data, dict) else data
+    if not isinstance(answers, list):
+        answers = []
+    results = []
+    for i, q in enumerate(questions):
+        letter = _letter(answers[i]) if i < len(answers) else None
+        results.append(True if letter is None else "ABCD".index(letter) == q["answer"])
+    return results
 
 
 # Bibliography entries: they look like text but make poor (or wrong) questions.
@@ -295,7 +334,7 @@ def check_question(raw, passage: list[dict], difficulty: str, rng: random.Random
     if support(correct, passage_words) < 0.34 and not re.search(r"\d", correct):
         return None, "correct answer not supported by the passage"
     # Only one correct answer: a "wrong" option that restates the passage is
-    # probably true as well (small models often copy true sentences as distractors).
+    # probably true as well (models sometimes copy true sentences as distractors).
     for i, option in enumerate(options):
         if i != answer and len(content_words(option)) >= 4 and support(option, passage_words) >= 0.85:
             return None, "a wrong option is also true according to the passage"
@@ -334,9 +373,17 @@ def _is_duplicate(question: dict, kept: list[dict]) -> bool:
     """Same question asking for the same answer. Similar wording alone is fine:
     "When was X built?" and "When was Y built?" are different questions."""
     words = _qa_words(question)
+    answer = content_words(question["options"][question["answer"]])
+    asked = content_words(question["question"])
     for q in kept:
         other = _qa_words(q)
         if words and other and len(words & other) / len(words | other) > 0.7:
+            return True
+        # The same answer to a reworded question ("How does KE change if speed
+        # doubles?" / "If speed is doubled, what happens to KE?"), found with Gemini.
+        other_asked = content_words(q["question"])
+        if (answer and answer == content_words(q["options"][q["answer"]]) and asked and other_asked
+                and len(asked & other_asked) / len(asked | other_asked) >= 0.4):
             return True
     return False
 
@@ -344,7 +391,7 @@ def _is_duplicate(question: dict, kept: list[dict]) -> bool:
 def generate_quiz(document_id: str, num_questions: int, difficulty: str, seed: int | None = None) -> dict:
     """Multiple-choice questions from across the whole document.
 
-    Raises vector_store.DocumentNotFound, ollama_client.OllamaError and StudyToolError.
+    Raises vector_store.DocumentNotFound, gemini_client.AIError and StudyToolError.
     """
     rows = vector_store.all_chunks(document_id)
     if not rows:
@@ -368,8 +415,8 @@ def generate_quiz(document_id: str, num_questions: int, difficulty: str, seed: i
         passage = pool[position]
         wanted = min(per_call, num_questions - len(kept))
         prompt = _quiz_prompt(passage, wanted, difficulty)
-        output = call_ollama(
-            prompt, json_mode=True, temperature=0.4, max_tokens=230 * wanted + 60,
+        output = call_model(
+            prompt, json_mode=True, temperature=0.4, max_tokens=320 * wanted + 200,
             read_timeout=config.STUDY_READ_TIMEOUT,
         )
         data = parse_json(output)
@@ -381,25 +428,30 @@ def generate_quiz(document_id: str, num_questions: int, difficulty: str, seed: i
         if not raw_questions:
             logger.info("Quiz: unparseable model output for %s", _pages_label(passage[0]["page"], passage[-1]["page"]))
             continue
-        added = 0
+        candidates = []
         for raw in raw_questions:  # invalid ones may come before valid ones
-            if added == wanted:
+            if len(candidates) == wanted:
                 break
             question, reason = check_question(raw, passage, difficulty, rng)
-            if question and _is_duplicate(question, kept):
+            if question and _is_duplicate(question, kept + candidates):
                 question, reason = None, "duplicate of an earlier question"
-            if question and config.QUIZ_ANSWER_CHECK and not answer_check(question, passage):
-                question, reason = None, "answering it from the passage gave a different option"
             if question:
-                kept.append(question)
-                added += 1
+                candidates.append(question)
             else:
                 logger.info("Quiz: rejected a question (%s): %.80s", reason, _as_text(raw.get("question")) if isinstance(raw, dict) else raw)
+        # One extra call checks the whole batch: the model answers each question
+        # from the passage, and questions where it picks another option are dropped.
+        verdicts = answer_check_batch(candidates, passage) if config.QUIZ_ANSWER_CHECK else [True] * len(candidates)
+        for question, ok in zip(candidates, verdicts):
+            if ok:
+                kept.append(question)
+            else:
+                logger.info("Quiz: rejected a question (answering it from the passage gave a different option): %.80s", question["question"])
 
     if not kept:
         raise StudyToolError(
             "The AI model couldn't write questions that match this document. "
-            "Try again, or use a larger model such as llama3.2."
+            "Please try again."
         )
 
     # Present questions in the order they appear in the document.
@@ -658,7 +710,7 @@ def _keyword_pages(rows: list[dict], terms: list[str], limit: int = 24) -> list[
 def extract_key_points(document_id: str) -> dict:
     """Revision notes for the whole document, organised by section.
 
-    Raises vector_store.DocumentNotFound, ollama_client.OllamaError and StudyToolError.
+    Raises vector_store.DocumentNotFound, gemini_client.AIError and StudyToolError.
     """
     rows = vector_store.all_chunks(document_id)
     if not rows:
@@ -674,8 +726,8 @@ def extract_key_points(document_id: str) -> dict:
         prompt = _keypoints_prompt(text, _pages_label(section.first, section.last))
         data = None
         for temperature in (0.2, 0.5):  # one retry if the JSON is unusable
-            data = parse_json(call_ollama(
-                prompt, json_mode=True, temperature=temperature, max_tokens=750,
+            data = parse_json(call_model(
+                prompt, json_mode=True, temperature=temperature, max_tokens=2048,
                 read_timeout=config.STUDY_READ_TIMEOUT,
             ))
             if isinstance(data, dict):
@@ -690,7 +742,7 @@ def extract_key_points(document_id: str) -> dict:
     if not results:
         raise StudyToolError(
             "The AI model couldn't extract key points that match this document. "
-            "Try again, or use a larger model such as llama3.2."
+            "Please try again."
         )
 
     # Documents about one subject often get the same topic for every part
