@@ -5,7 +5,8 @@ import Icon from "../components/Icon";
 import { useToast } from "../components/toastContext";
 import { apiRequest } from "../api";
 import { deleteDocument } from "../lib/documents";
-import { questionTimestamps, updateDocument, useLibrary } from "../lib/library";
+import { loadQuizResults, questionTimestamps, updateDocument, useLibrary } from "../lib/library";
+import { loadSaved } from "../lib/saved";
 import { displayName, plural, timeAgo } from "../lib/format";
 
 function greeting() {
@@ -23,6 +24,7 @@ export default function Dashboard() {
 
   const latest = docs.find((d) => !d.expired) || null;
   const summaries = docs.filter((d) => d.summary && !d.expired).sort((a, b) => (b.summaryAt || 0) - (a.summaryAt || 0));
+  const stats = useStudyStats(docs);
 
   return (
     <div className="mx-auto max-w-6xl px-5 py-8 sm:px-8 sm:py-10">
@@ -53,20 +55,23 @@ export default function Dashboard() {
       {docs.length === 0 ? (
         <FirstRun />
       ) : (
-        <div className="mt-8 grid gap-6 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
-          <div className="space-y-6">
-            {latest ? <ContinueCard doc={latest} /> : <AllExpired />}
-            <RecentDocuments docs={docs} />
+        <>
+          <StatsRow stats={stats} />
+          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+            <div className="space-y-6">
+              {latest ? <ContinueCard doc={latest} /> : <AllExpired />}
+              <RecentDocuments docs={docs} stats={stats} />
+            </div>
+            <div className="space-y-6">
+              <section className="card p-5">
+                <h2 className="text-[15px] font-semibold">Start a new session</h2>
+                <Dropzone size="sm" className="mt-3" />
+              </section>
+              <RecentSummaries docs={summaries.slice(0, 3)} />
+              <Activity docs={docs} quizzes={stats.quizzes} />
+            </div>
           </div>
-          <div className="space-y-6">
-            <section className="card p-5">
-              <h2 className="text-[15px] font-semibold">Start a new session</h2>
-              <Dropzone size="sm" className="mt-3" />
-            </section>
-            <RecentSummaries docs={summaries.slice(0, 3)} />
-            <Activity docs={docs} />
-          </div>
-        </div>
+        </>
       )}
     </div>
   );
@@ -102,9 +107,63 @@ function useServerCheck(docs) {
   return status;
 }
 
+/** Totals from this browser: documents, questions, finished quizzes and saved items. */
+function useStudyStats(docs) {
+  return useMemo(() => {
+    const ids = new Set(docs.map((d) => d.id));
+    const quizzes = loadQuizResults().filter((r) => ids.has(r.docId) && r.total > 0);
+    const lastQuiz = {};
+    for (const r of quizzes) lastQuiz[r.docId] = r; // results are in time order: the last one wins
+    const saved = Object.fromEntries(docs.map((d) => [d.id, loadSaved(d.id).length]));
+    const average = quizzes.length
+      ? Math.round((quizzes.reduce((sum, r) => sum + r.score / r.total, 0) / quizzes.length) * 100)
+      : null;
+    return {
+      documents: docs.length,
+      pages: docs.reduce((sum, d) => sum + (d.pageCount || 0), 0),
+      questions: questionTimestamps(docs).length,
+      quizzes,
+      average,
+      lastQuiz,
+      saved,
+      savedTotal: Object.values(saved).reduce((a, b) => a + b, 0),
+    };
+  }, [docs]);
+}
+
+function StatsRow({ stats }) {
+  const tiles = [
+    { icon: "layers", label: "Documents", value: stats.documents, note: plural(stats.pages, "page") },
+    { icon: "chat", label: "Questions asked", value: stats.questions, note: "in all documents" },
+    {
+      icon: "trophy",
+      label: "Quizzes finished",
+      value: stats.quizzes.length,
+      note: stats.average === null ? "none yet" : `${stats.average}% average`,
+    },
+    { icon: "bookmark", label: "Saved", value: stats.savedTotal, note: "to revise" },
+  ];
+  return (
+    <ul className="mt-8 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Study statistics">
+      {tiles.map((t) => (
+        <li key={t.label} className="card flex items-start gap-3 p-4">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
+            <Icon name={t.icon} size={17} />
+          </span>
+          <div className="min-w-0">
+            <p className="truncate text-[12px] text-subtle">{t.label}</p>
+            <p className="font-display text-2xl font-semibold leading-tight">{t.value}</p>
+            <p className="truncate text-[12px] text-muted">{t.note}</p>
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function FirstRun() {
   return (
-    <div className="mt-8 grid gap-6 lg:grid-cols-[1.4fr_1fr]">
+    <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-[1.4fr_1fr]">
       <section className="card p-6 sm:p-8">
         <h2 className="text-xl font-semibold">Upload your first PDF</h2>
         <p className="mt-1 text-muted">Lecture notes, a textbook chapter, a paper: anything with text.</p>
@@ -198,7 +257,7 @@ function AllExpired() {
   );
 }
 
-function RecentDocuments({ docs }) {
+function RecentDocuments({ docs, stats }) {
   return (
     <section className="card">
       <div className="flex items-center justify-between px-5 pb-2 pt-5 sm:px-6">
@@ -207,14 +266,14 @@ function RecentDocuments({ docs }) {
       </div>
       <ul className="divide-y divide-line px-2 pb-2">
         {docs.map((d) => (
-          <DocumentRow key={d.id} doc={d} />
+          <DocumentRow key={d.id} doc={d} quiz={stats.lastQuiz[d.id]} saved={stats.saved[d.id] || 0} />
         ))}
       </ul>
     </section>
   );
 }
 
-function DocumentRow({ doc }) {
+function DocumentRow({ doc, quiz, saved }) {
   const toast = useToast();
   const [confirming, setConfirming] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -249,6 +308,22 @@ function DocumentRow({ doc }) {
             <span>{plural(doc.pageCount, "page")}</span>
             <span>·</span>
             <span>Uploaded {timeAgo(doc.uploadedAt)}</span>
+            {quiz && (
+              <>
+                <span>·</span>
+                <span title={`Last quiz: ${quiz.score} of ${quiz.total}`}>
+                  Quiz {Math.round((quiz.score / quiz.total) * 100)}%
+                </span>
+              </>
+            )}
+            {saved > 0 && (
+              <>
+                <span>·</span>
+                <span className="inline-flex items-center gap-1">
+                  <Icon name="bookmark" size={11} /> {saved} saved
+                </span>
+              </>
+            )}
           </p>
         </div>
       </Link>
@@ -299,10 +374,10 @@ function RecentSummaries({ docs }) {
   );
 }
 
-/** Real activity from this browser: uploads and questions over the last 7 days. */
-function Activity({ docs }) {
+/** Real activity from this browser: uploads, questions and quizzes over the last 7 days. */
+function Activity({ docs, quizzes }) {
   const days = useMemo(() => {
-    const questions = questionTimestamps(docs);
+    const questions = [...questionTimestamps(docs), ...quizzes.map((r) => r.at)];
     const start = new Date();
     start.setHours(0, 0, 0, 0);
     return Array.from({ length: 7 }, (_, i) => {
@@ -316,10 +391,11 @@ function Activity({ docs }) {
         today: i === 6,
       };
     });
-  }, [docs]);
+  }, [docs, quizzes]);
 
-  const totalQuestions = questionTimestamps(docs).length;
   const max = Math.max(1, ...days.map((d) => d.count));
+  const thisWeek = days.reduce((sum, d) => sum + d.count, 0);
+  const activeDays = days.filter((d) => d.count > 0).length;
 
   return (
     <section className="card p-5">
@@ -343,12 +419,12 @@ function Activity({ docs }) {
       </div>
       <dl className="mt-4 grid grid-cols-2 gap-2 border-t border-line pt-4 text-center">
         <div>
-          <dt className="text-[12px] text-subtle">Documents</dt>
-          <dd className="font-display text-xl font-semibold">{docs.length}</dd>
+          <dt className="text-[12px] text-subtle">Study actions</dt>
+          <dd className="font-display text-xl font-semibold">{thisWeek}</dd>
         </div>
         <div>
-          <dt className="text-[12px] text-subtle">Questions asked</dt>
-          <dd className="font-display text-xl font-semibold">{totalQuestions}</dd>
+          <dt className="text-[12px] text-subtle">Active days</dt>
+          <dd className="font-display text-xl font-semibold">{activeDays} of 7</dd>
         </div>
       </dl>
     </section>

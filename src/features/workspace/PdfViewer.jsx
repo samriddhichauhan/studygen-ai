@@ -8,7 +8,7 @@ import { loadPdf, savePdf } from "../../lib/pdfStore";
  * from this browser's storage (saved at upload). `page` + `jump` move the
  * viewer when the student clicks a page reference.
  */
-export default function PdfViewer({ doc, page, jump }) {
+export default function PdfViewer({ doc, page, jump, onPage }) {
   const toast = useToast();
   const [url, setUrl] = useState(null);
   const [state, setState] = useState("loading"); // loading | ready | missing
@@ -98,6 +98,7 @@ export default function PdfViewer({ doc, page, jump }) {
 
   return (
     <div className="flex h-full flex-col">
+      <PageBar doc={doc} page={page || 1} onPage={onPage} url={url} />
       <iframe
         // Changing the key reloads the viewer so it jumps to the requested page.
         key={`${page}-${jump}`}
@@ -111,6 +112,86 @@ export default function PdfViewer({ doc, page, jump }) {
           Open <Icon name="external" size={14} />
         </a>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Page controls above the viewer. The browser's viewer doesn't report its own
+ * scrolling, so this shows the page StudyGen last opened, and moves from there.
+ */
+function PageBar({ doc, page, onPage, url }) {
+  const total = doc.pageCount || 0;
+  const [draft, setDraft] = useState(String(page));
+  const [shown, setShown] = useState(page);
+  // Follow jumps made elsewhere (a citation, a quiz page link).
+  if (shown !== page) {
+    setShown(page);
+    setDraft(String(page));
+  }
+
+  const go = (p) => {
+    const n = Math.max(1, total ? Math.min(Math.round(p), total) : Math.round(p));
+    setDraft(String(n));
+    onPage?.(n);
+  };
+
+  return (
+    <div className="flex shrink-0 items-center gap-1 border-b border-line bg-surface px-2 py-1.5 text-[13px] sm:px-3">
+      <button
+        type="button"
+        onClick={() => go(page - 1)}
+        disabled={page <= 1}
+        className="btn btn-ghost btn-icon h-8 w-8"
+        aria-label="Previous page"
+        title="Previous page"
+      >
+        <Icon name="chevronLeft" size={17} />
+      </button>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const n = Number(draft);
+          if (Number.isFinite(n) && n >= 1) go(n);
+          else setDraft(String(page));
+        }}
+        className="flex items-center gap-1.5 text-muted"
+      >
+        <label htmlFor="pdf-page" className="hidden sm:inline">
+          Page
+        </label>
+        <input
+          id="pdf-page"
+          inputMode="numeric"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value.replace(/\D/g, "").slice(0, 5))}
+          onBlur={() => setDraft(String(page))}
+          onFocus={(e) => e.target.select()}
+          aria-label={`Go to page, 1 to ${total}`}
+          className="h-8 w-12 rounded-lg border border-line bg-bg text-center font-medium text-ink focus:border-accent/50 focus:outline-none focus:ring-4 focus:ring-accent/10"
+        />
+        {total > 0 && <span className="whitespace-nowrap">of {total}</span>}
+      </form>
+      <button
+        type="button"
+        onClick={() => go(page + 1)}
+        disabled={total > 0 && page >= total}
+        className="btn btn-ghost btn-icon h-8 w-8"
+        aria-label="Next page"
+        title="Next page"
+      >
+        <Icon name="chevronRight" size={17} />
+      </button>
+      <span className="min-w-0 flex-1" />
+      <a
+        href={url}
+        target="_blank"
+        rel="noreferrer"
+        className="btn btn-ghost btn-sm"
+        title="Open the PDF in a new tab"
+      >
+        <Icon name="external" size={15} /> <span className="hidden sm:inline">Open</span>
+      </a>
     </div>
   );
 }
