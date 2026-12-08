@@ -1,5 +1,4 @@
 import os
-import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -9,27 +8,34 @@ import pytest
 # Isolated vector store for the test run; must be set before `config` is imported.
 os.environ["CHROMA_DIR"] = tempfile.mkdtemp(prefix="studygen-chroma-")
 os.environ["DOCUMENT_TTL_HOURS"] = "0"
+# Unless real-API tests were asked for, no test may reach Gemini (and use the
+# free quota): a blank key makes any unmocked call fail immediately.
+RUN_GEMINI = os.environ.get("RUN_GEMINI_TESTS") == "1"
+if not RUN_GEMINI:
+    os.environ["GEMINI_API_KEY"] = ""
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
-def _ollama_running() -> bool:
-    try:
-        with socket.create_connection(("localhost", 11434), timeout=1):
-            return True
-    except OSError:
-        return False
-
-
 def pytest_collection_modifyitems(config, items):
-    if _ollama_running():
+    import config as settings
+
+    if RUN_GEMINI and settings.GEMINI_API_KEY:
         return
-    skip = pytest.mark.skip(reason="Ollama is not running on localhost:11434")
+    skip = pytest.mark.skip(reason="real Gemini API tests: set RUN_GEMINI_TESTS=1 and GEMINI_API_KEY to run them")
     for item in items:
-        if "ollama" in item.keywords:
+        if "gemini" in item.keywords:
             item.add_marker(skip)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_gemini_limits():
+    import gemini_client
+
+    gemini_client.reset_limits()
+    yield
 
 
 @pytest.fixture(scope="session")

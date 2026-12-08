@@ -1,4 +1,5 @@
-"""End-to-end with the real local model. Skipped when Ollama is not running.
+"""End-to-end with the real Gemini API. These use free-tier quota, so they
+only run when asked: RUN_GEMINI_TESTS=1 (and GEMINI_API_KEY in backend/.env).
 
 These check grounding: the facts are invented, so the model can only get
 them right by reading the retrieved pages.
@@ -8,7 +9,7 @@ import pytest
 import rag
 from pdf_factory import QUESTIONS
 
-pytestmark = pytest.mark.ollama
+pytestmark = pytest.mark.gemini
 
 
 @pytest.mark.parametrize("position", ["beginning", "middle", "end"])
