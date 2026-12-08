@@ -104,6 +104,8 @@ export function removeDocument(id) {
     localStorage.removeItem(CHAT_PREFIX + id);
     localStorage.removeItem(QUIZ_PREFIX + id);
     localStorage.removeItem(SAVED_PREFIX + id);
+    localStorage.removeItem("studygen:practice:" + id);
+    localStorage.removeItem("studygen:explain:" + id);
     localStorage.setItem(RESULTS_KEY, JSON.stringify(loadQuizResults().filter((r) => r.docId !== id)));
     window.dispatchEvent(new Event("studygen:saved-change"));
   } catch {

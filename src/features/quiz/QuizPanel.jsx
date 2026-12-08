@@ -7,6 +7,7 @@ import { newSession } from "./session";
 import Elapsed from "../../components/Elapsed";
 import { generateQuiz, quizInProgress, startedAtFor } from "../../lib/documents";
 import { loadQuizSession, recordQuizResult, saveQuizSession } from "../../lib/library";
+import { recordSession } from "../../lib/study";
 
 const COUNTS = [5, 10, 15];
 const LEVELS = [
@@ -58,6 +59,20 @@ export default function QuizPanel({ doc, onPage }) {
         difficulty: next.quiz.difficulty,
         practice: Boolean(next.quiz.source),
       });
+      // And in the backend's progress tracker (scores, accuracy, weak topics).
+      const attempts = questions
+        .map((q, i) =>
+          next.submitted[i]
+            ? { question: q.question.slice(0, 500), topic: (q.topic || "General").slice(0, 80), qtype: "mcq",
+                correct: next.selected[i] === q.answer, page: q.page || null }
+            : null
+        )
+        .filter(Boolean);
+      if (attempts.length) {
+        recordSession(doc.id, "quiz", next.quiz.difficulty || "medium", attempts).catch((err) =>
+          toast.error("Couldn't save the quiz to your progress", err.message)
+        );
+      }
       next = { ...next, recorded: true };
     }
     setSession(next);
