@@ -323,9 +323,16 @@ function WeakTopics({ topics, showDoc }) {
           {topics.map((t) => (
             <li key={`${t.document_id}-${t.topic}`} className="py-3 first:pt-0 last:pb-0">
               <div className="flex items-baseline justify-between gap-3">
-                <p className="min-w-0 font-medium">{t.topic}</p>
+                <p className="min-w-0 font-medium">
+                  {t.topic}
+                  {t.improving && (
+                    <span className="chip ml-2 align-middle text-[11px] text-success" title="Better than your earlier answers on this topic">
+                      <Icon name="arrowRight" size={11} className="-rotate-45" /> Improving
+                    </span>
+                  )}
+                </p>
                 <span className="shrink-0 text-[12.5px] tabular-nums text-muted">
-                  {t.attempts ? `${t.correct}/${t.attempts} right` : `${t.learning_cards} card${t.learning_cards === 1 ? "" : "s"} to learn`}
+                  {t.attempts ? `${t.correct}/${t.attempts} right${t.total_attempts > t.attempts ? " lately" : ""}` : `${t.learning_cards} card${t.learning_cards === 1 ? "" : "s"} to learn`}
                 </span>
               </div>
               {t.accuracy !== null && (

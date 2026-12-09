@@ -102,6 +102,9 @@ _MIGRATIONS = [
 # A topic is "weak" below this accuracy, once it has enough answers to judge.
 WEAK_ACCURACY = 0.7
 WEAK_MIN_ATTEMPTS = 2
+# A topic is judged on its latest answers, so one that has since been
+# mastered stops being reported as weak.
+RECENT_ATTEMPTS = 8
 
 _init_lock = threading.Lock()
 _initialised_path = None
@@ -371,20 +374,26 @@ def _pages_text(pages: list[int]) -> str:
 
 
 def weak_topics(db: sqlite3.Connection, where: str, args: list) -> list[dict]:
-    """Topics answered below WEAK_ACCURACY, and flashcard topics still being learnt."""
+    """Topics answered below WEAK_ACCURACY in their latest RECENT_ATTEMPTS
+    answers, and flashcard topics still being learnt."""
     topics: dict[tuple[str, str], dict] = {}
 
     def entry(doc_id, topic):
         key = (doc_id, topic.strip().lower())
         return topics.setdefault(key, {"document_id": doc_id, "topic": topic.strip(), "attempts": 0, "correct": 0,
-                                       "pages": [], "learning_cards": 0, "cards": 0})
+                                       "pages": [], "learning_cards": 0, "cards": 0, "history": []})
 
-    for r in db.execute(f"SELECT document_id, topic, correct, page FROM question_attempts {where}", args):
-        e = entry(r["document_id"], r["topic"])
-        e["attempts"] += 1
-        e["correct"] += r["correct"]
-        if not r["correct"] and r["page"]:
-            e["pages"].append(r["page"])
+    for r in db.execute(f"SELECT document_id, topic, correct, page FROM question_attempts {where} "
+                        "ORDER BY created_at, id", args):
+        entry(r["document_id"], r["topic"])["history"].append((r["correct"], r["page"]))
+    for e in topics.values():
+        recent = e["history"][-RECENT_ATTEMPTS:]
+        earlier = e["history"][:-RECENT_ATTEMPTS] or e["history"][: len(e["history"]) // 2]
+        e["attempts"] = len(recent)
+        e["correct"] = sum(c for c, _ in recent)
+        e["all_attempts"] = len(e["history"])
+        e["pages"] = [p for c, p in recent if not c and p]
+        e["earlier_accuracy"] = sum(c for c, _ in earlier) / len(earlier) if earlier else None
     for r in db.execute(f"SELECT document_id, topic, last_result, page FROM flashcards {where}", args):
         if r["last_result"] is None:
             continue
@@ -397,6 +406,8 @@ def weak_topics(db: sqlite3.Connection, where: str, args: list) -> list[dict]:
 
     weak = []
     for e in topics.values():
+        e.setdefault("all_attempts", 0)
+        e.setdefault("earlier_accuracy", None)
         accuracy = e["correct"] / e["attempts"] if e["attempts"] else None
         low_accuracy = e["attempts"] >= WEAK_MIN_ATTEMPTS and accuracy < WEAK_ACCURACY
         if not (low_accuracy or e["learning_cards"]):
@@ -404,7 +415,8 @@ def weak_topics(db: sqlite3.Connection, where: str, args: list) -> list[dict]:
         pages = _pages_text(e["pages"])
         reasons = []
         if e["attempts"]:
-            reasons.append(f"{e['correct']} of {e['attempts']} questions right")
+            latest = "latest " if e["all_attempts"] > e["attempts"] else ""
+            reasons.append(f"{e['correct']} of {latest}{e['attempts']} questions right")
         if e["learning_cards"]:
             reasons.append(f"{e['learning_cards']} flashcard{'s' if e['learning_cards'] > 1 else ''} still to learn")
         suggestion = (f"Re-read {pages}, then " if pages else "Review the summary and key points, then ") + (
@@ -416,13 +428,22 @@ def weak_topics(db: sqlite3.Connection, where: str, args: list) -> list[dict]:
             "attempts": e["attempts"],
             "correct": e["correct"],
             "accuracy": round(accuracy, 3) if accuracy is not None else None,
+            "total_attempts": e["all_attempts"],
+            "improving": bool(accuracy is not None and e["earlier_accuracy"] is not None
+                              and accuracy > e["earlier_accuracy"] + 0.15),
             "learning_cards": e["learning_cards"],
             "pages": sorted(set(e["pages"])),
             "reason": "; ".join(reasons),
             "suggestion": suggestion,
         })
-    # Lowest accuracy first; topics known only from flashcards after them.
-    weak.sort(key=lambda w: (w["accuracy"] if w["accuracy"] is not None else 1.0, -w["learning_cards"]))
+    # Most clearly weak first: wrong answers weigh more the more of them there
+    # are (0 of 6 before 0 of 2); topics known only from flashcards after them.
+    def severity(w):
+        if w["accuracy"] is None:
+            return (1, -w["learning_cards"])
+        return (0, -(w["attempts"] - w["correct"]) * (1 - w["accuracy"]) - 0.1 * w["learning_cards"])
+
+    weak.sort(key=severity)
     return weak[:12]
 
 
