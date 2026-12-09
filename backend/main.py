@@ -13,9 +13,11 @@ from pydantic import BaseModel, Field
 import config
 import embeddings
 import flashcards
+import notes_export
 import practice
 import rag
 import study_db
+import study_notes
 import study_tools
 import vector_store
 from gemini_client import AIError
@@ -303,10 +305,72 @@ def document_key_points(document_id: str, refresh: bool = False, learner: str = 
         raise HTTPException(status_code=502, detail=exc.message)
 
 
+# ---------------------------------------------------------------------------
+# Study notes (the Notes tab)
+# ---------------------------------------------------------------------------
+NotesMode = Literal["concise", "detailed"]
+
+
+class NotesRequest(BaseModel):
+    mode: NotesMode = "detailed"
+    refresh: bool = False
+
+
+@app.post("/documents/{document_id}/notes")
+def start_notes(document_id: str, data: NotesRequest, learner: str = Depends(learner_id)):
+    """Start writing notes from every page, in the background (or return the
+    notes already written). Poll GET .../notes?mode= for progress."""
+    _authorize(document_id, learner)
+    try:
+        _register(document_id)
+        result = study_notes.start(document_id, data.mode, refresh=data.refresh)
+    except (vector_store.DocumentNotFound, study_tools.StudyToolError) as exc:
+        raise _ai_errors(exc)
+    if result["status"] == "running" and not result["progress"]["done"]:
+        study_db.log_activity(document_id, "notes", {"mode": data.mode})
+    return result
+
+
+@app.get("/documents/{document_id}/notes")
+def notes_status(document_id: str, mode: NotesMode = "detailed", learner: str = Depends(learner_id)):
+    """Progress while notes are written: parts done, the sections so far; then the notes."""
+    _authorize(document_id, learner)
+    return study_notes.status(document_id, mode)
+
+
+@app.post("/documents/{document_id}/notes/sections/{index}/regenerate")
+def regenerate_notes_section(document_id: str, index: int, data: NotesRequest, learner: str = Depends(learner_id)):
+    """Write one section again (for example one whose pages failed) and return the updated notes."""
+    _authorize(document_id, learner)
+    try:
+        notes = study_notes.regenerate_section(document_id, data.mode, index)
+    except IndexError:
+        raise HTTPException(status_code=404, detail="That section doesn't exist. Generate the notes again.")
+    except (vector_store.DocumentNotFound, AIError, study_tools.StudyToolError) as exc:
+        raise _ai_errors(exc)
+    return {"status": "done", "mode": data.mode, "error": "", "progress": None, "notes": notes}
+
+
+class ExportRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=300)
+    markdown: str = Field(..., min_length=1, max_length=3_000_000)
+
+
+@app.post("/notes/export/docx")
+def export_notes_docx(data: ExportRequest):
+    """The notes (as shown, including the student's edits) as a Word document."""
+    # The header must be plain ASCII: keep letters, digits and a few separators.
+    name = re.sub(r"[^A-Za-z0-9_\- .]+", "", data.title).strip()[:80] or "notes"
+    return Response(
+        content=notes_export.to_docx(data.title, data.markdown),
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="{name}.docx"'},
+    )
+
+
 @app.delete("/documents/{document_id}")
-def delete_document(document_id: str):
-    if not vector_store.is_valid_document_id(document_id):
-        raise HTTPException(status_code=404, detail="Document not found.")
+def delete_document(document_id: str, learner: str = Depends(learner_id)):
+    _authorize(document_id, learner)
     # An expired document is gone from the vector store but may still have study data.
     had_study_data = study_db.has_document(document_id) or bool(study_db.list_flashcards(document_id))
     if not vector_store.delete_document(document_id) and not had_study_data:
