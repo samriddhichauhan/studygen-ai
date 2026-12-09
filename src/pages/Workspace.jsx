@@ -11,7 +11,7 @@ import PdfViewer from "../features/workspace/PdfViewer";
 import SummaryPanel from "../features/workspace/SummaryPanel";
 import ChatPanel from "../features/workspace/ChatPanel";
 import QuizPanel from "../features/quiz/QuizPanel";
-import KeyPointsPanel from "../features/keypoints/KeyPointsPanel";
+import NotesPanel from "../features/notes/NotesPanel";
 import SavedPanel from "../features/saved/SavedPanel";
 import { useSaved } from "../lib/saved";
 import ExplainPanel from "../features/explain/ExplainPanel";
@@ -22,7 +22,7 @@ const TABS = [
   { id: "summary", label: "Summary", icon: "sparkles" },
   { id: "chat", label: "Chat", icon: "chat" },
   { id: "explain", label: "Explain", icon: "wand" },
-  { id: "keypoints", label: "Key points", icon: "bulb" },
+  { id: "keypoints", label: "Notes", icon: "book" },
   { id: "flashcards", label: "Flashcards", icon: "cards" },
   { id: "quiz", label: "Quiz", icon: "quiz" },
   { id: "practice", label: "Practice", icon: "pencil" },
@@ -259,7 +259,7 @@ function StudyView({ doc }) {
             {tab === "flashcards" && <FlashcardsPanel doc={doc} onPage={goToPage} />}
             {tab === "practice" && <PracticePanel doc={doc} onPage={goToPage} />}
             {tab === "quiz" && <QuizPanel doc={doc} onPage={goToPage} />}
-            {tab === "keypoints" && <KeyPointsPanel doc={doc} onPage={goToPage} />}
+            {tab === "keypoints" && <NotesPanel doc={doc} onPage={goToPage} />}
             {tab === "saved" && <SavedPanel doc={doc} onPage={goToPage} onOpenTab={setTab} />}
           </div>
         </section>

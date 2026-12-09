@@ -86,12 +86,12 @@ export async function deleteDocument(id) {
 }
 
 // ---------------------------------------------------------------------------
-// Quiz and key points
+// Quiz
 // ---------------------------------------------------------------------------
 const quizInFlight = new Map();
-const startedAt = new Map(); // "quiz:<id>" / "keypoints:<id>" -> Date.now() when started
+const startedAt = new Map(); // "quiz:<id>" -> Date.now() when started
 
-/** When a running quiz or key-points request started (for the elapsed-time display). */
+/** When a running quiz request started (for the elapsed-time display). */
 export function startedAtFor(kind, id) {
   return startedAt.get(`${kind}:${id}`) || Date.now();
 }
@@ -123,32 +123,4 @@ export function generateQuiz(id, numQuestions, difficulty) {
 
 export function quizInProgress(id) {
   return quizInFlight.get(id) || null;
-}
-
-const keyPointsInFlight = new Map();
-
-/** Extracts (or fetches the server's cached) key points and stores them in the library. */
-export function requestKeyPoints(id, { refresh = false } = {}) {
-  if (keyPointsInFlight.has(id)) return keyPointsInFlight.get(id);
-  updateDocument(id, { keyPointsError: "" });
-  const p = apiRequest(`/documents/${id}/key-points${refresh ? "?refresh=true" : ""}`, { method: "POST" })
-    .then((data) => {
-      updateDocument(id, { keyPoints: data, keyPointsError: "", keyPointsAt: Date.now() });
-      return data;
-    })
-    .catch((err) => {
-      updateDocument(id, { keyPointsError: err.message, ...(err.status === 404 ? { expired: true } : {}) });
-      throw err;
-    })
-    .finally(() => {
-      keyPointsInFlight.delete(id);
-      startedAt.delete(`keypoints:${id}`);
-    });
-  keyPointsInFlight.set(id, p);
-  startedAt.set(`keypoints:${id}`, Date.now());
-  return p;
-}
-
-export function keyPointsInProgress(id) {
-  return keyPointsInFlight.get(id) || null;
 }

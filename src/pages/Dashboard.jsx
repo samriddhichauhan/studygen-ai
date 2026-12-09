@@ -277,7 +277,7 @@ function ContinueCard({ doc }) {
           <Icon name="quiz" /> Take a quiz
         </Link>
         <Link to={`/study/${doc.id}?tab=keypoints`} className="btn btn-ghost btn-md">
-          <Icon name="bulb" /> Key points
+          <Icon name="book" /> Study notes
         </Link>
       </div>
     </section>

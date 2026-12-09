@@ -20,7 +20,7 @@ const isAnswer = (x) => x.kind === "answer" || x.kind === "explanation";
 const FILTERS = [
   { id: "all", label: "All" },
   { id: "answers", label: "Answers" },
-  { id: "keypoints", label: "Key points" },
+  { id: "keypoints", label: "From notes" },
 ];
 
 /** Answers the student saved from the chat and key points they bookmarked. */
@@ -179,7 +179,7 @@ function EmptySaved({ onOpenTab }) {
       </span>
       <h2 className="mt-5 text-xl font-semibold">Nothing saved yet</h2>
       <p className="mt-2 text-muted">
-        Save answers from the chat and bookmark key points you want to revise. They'll be collected here, with the pages
+        Save answers from the chat and bookmark definitions and formulas from your notes. They'll be collected here, with the pages
         they come from.
       </p>
       <div className="mt-6 flex flex-wrap justify-center gap-2">
@@ -187,7 +187,7 @@ function EmptySaved({ onOpenTab }) {
           <Icon name="chat" size={16} /> Ask a question
         </button>
         <button type="button" onClick={() => onOpenTab("keypoints")} className="btn btn-ghost btn-md">
-          <Icon name="bulb" size={16} /> Key points
+          <Icon name="book" size={16} /> Study notes
         </button>
       </div>
     </div>
