@@ -1,0 +1,9 @@
+# The frontend image needs only the web app sources.
+.git
+node_modules
+dist
+backend
+*.pdf
+.env
+.env.*
+!.env.example
