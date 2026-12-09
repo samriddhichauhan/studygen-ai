@@ -116,7 +116,7 @@ def upload_pdf(file: UploadFile = File(...), summarize: bool = True):
             )
         try:
             if summarize:
-                summary = rag.summarize_document(info["document_id"])
+                summary = rag.cached_summary(info["document_id"])
         except AIError as exc:
             # The document is indexed and chat still works once the AI is back;
             # the summary failure is reported separately, never as the summary.

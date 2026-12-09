@@ -278,35 +278,60 @@ Answer:"""
 # Whole-document summary
 # ---------------------------------------------------------------------------
 def _representative_text(rows: list[dict], budget: int) -> str:
-    """Pick the chunks closest to the section's average meaning, kept in reading order."""
+    """Chunks that cover the whole section, kept in reading order.
+
+    The section is cut into as many consecutive stretches as there is room for
+    chunks, and the most typical chunk of each stretch is taken. Picking only
+    chunks close to the section's overall average would skip any part that is
+    about something different, so summaries could miss whole topics."""
     if sum(len(r["text"]) for r in rows) <= budget:
         return "\n".join(r["text"] for r in rows)
+    average = sum(len(r["text"]) for r in rows) / len(rows)
+    slots = max(1, min(len(rows), int(budget // max(average, 1))))
     vectors = np.array([r["embedding"] for r in rows], dtype=float)
-    centroid = vectors.mean(axis=0)
-    ranked = np.argsort(-(vectors @ centroid))
     chosen, used = [], 0
-    for i in ranked:
-        length = len(rows[i]["text"])
+    for stretch in np.array_split(np.arange(len(rows)), slots):
+        if not len(stretch):
+            continue
+        centre = vectors[stretch].mean(axis=0)
+        best = int(stretch[np.argmax(vectors[stretch] @ centre)])
+        length = len(rows[best]["text"])
         if chosen and used + length > budget:
             continue
-        chosen.append(int(i))
+        chosen.append(best)
         used += length
     return "\n".join(rows[i]["text"] for i in sorted(chosen))
 
 
 _summary_cache: OrderedDict[str, str] = OrderedDict()
+_summary_locks: dict[str, threading.Lock] = {}
+
+
+def peek_summary(document_id: str) -> str | None:
+    """The cached summary, if there is one (never calls the model)."""
+    with _cache_lock:
+        return _summary_cache.get(document_id)
 
 
 def cached_summary(document_id: str) -> str:
-    """summarize_document, remembered for recently used documents."""
+    """summarize_document, remembered for recently used documents.
+
+    Simultaneous requests for the same document (the upload page and the
+    workspace, two tabs) share one generation instead of each calling Gemini."""
     with _cache_lock:
         if document_id in _summary_cache:
             return _summary_cache[document_id]
-    summary = summarize_document(document_id)
-    with _cache_lock:
-        _summary_cache[document_id] = summary
-        while len(_summary_cache) > 32:
-            _summary_cache.popitem(last=False)
+        lock = _summary_locks.setdefault(document_id, threading.Lock())
+    with lock:
+        with _cache_lock:
+            if document_id in _summary_cache:  # made while we waited
+                return _summary_cache[document_id]
+        summary = summarize_document(document_id)
+        with _cache_lock:
+            _summary_cache[document_id] = summary
+            while len(_summary_cache) > 32:
+                _summary_cache.popitem(last=False)
+            _summary_locks.pop(document_id, None)
     return summary
 
 
