@@ -35,18 +35,48 @@ SCANNED_MESSAGE = (
 )
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
+def _forget(document_id: str) -> None:
+    """Drop cached indexes, summaries and key points of a removed document."""
+    rag.forget_document(document_id)
+    study_tools.forget_document(document_id)
+    study_notes.forget_document(document_id)
+
+
+vector_store.on_delete(_forget)
+
+
+def _cleanup_expired() -> None:
     try:
         vector_store.delete_expired(config.DOCUMENT_TTL_HOURS)
     except Exception:
         logger.exception("Could not clean up expired documents")
+
+
+def _cleanup_loop(stop: threading.Event) -> None:
+    """Remove expired documents regularly, not only when the server starts."""
+    while not stop.wait(config.CLEANUP_INTERVAL_MINUTES * 60):
+        _cleanup_expired()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    _cleanup_expired()
+    stop = threading.Event()
+    if config.DOCUMENT_TTL_HOURS > 0 and config.CLEANUP_INTERVAL_MINUTES > 0:
+        threading.Thread(target=_cleanup_loop, args=(stop,), daemon=True, name="expiry").start()
     # Load the embedding model in the background so the first upload is fast.
     threading.Thread(target=embeddings.get_model, daemon=True).start()
     yield
+    stop.set()
 
 
-app = FastAPI(title="StudyGen API", lifespan=lifespan)
+app = FastAPI(
+    title="StudyGen API",
+    lifespan=lifespan,
+    docs_url="/docs" if config.API_DOCS else None,
+    redoc_url=None,
+    openapi_url="/openapi.json" if config.API_DOCS else None,
+)
 
 LEARNER_HEADER = "X-StudyGen-Learner"
 
@@ -243,9 +273,11 @@ def ask(data: AskRequest, learner: str = Depends(learner_id)):
 # Documents
 # ---------------------------------------------------------------------------
 @app.get("/documents/{document_id}")
-def get_document(document_id: str):
+def get_document(document_id: str, learner: str = Depends(learner_id)):
+    _authorize(document_id, learner)
     try:
-        return {"document_id": document_id, **vector_store.document_info(document_id)}
+        return {"document_id": document_id, **vector_store.document_info(document_id),
+                "expires_at": vector_store.expires_at(document_id)}
     except vector_store.DocumentNotFound:
         raise HTTPException(status_code=404, detail="Document not found.")
 
@@ -375,8 +407,7 @@ def delete_document(document_id: str, learner: str = Depends(learner_id)):
     had_study_data = study_db.has_document(document_id) or bool(study_db.list_flashcards(document_id))
     if not vector_store.delete_document(document_id) and not had_study_data:
         raise HTTPException(status_code=404, detail="Document not found.")
-    rag.forget_document(document_id)
-    study_tools.forget_document(document_id)
+    _forget(document_id)
     study_db.delete_document(document_id)
     return {"deleted": document_id}
 

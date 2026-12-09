@@ -55,6 +55,7 @@ CHUNK_OVERLAP = _int("CHUNK_OVERLAP", 150)    # characters repeated between neig
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 CHROMA_DIR = Path(os.getenv("CHROMA_DIR", str(BASE_DIR / "data" / "chroma")))
 DOCUMENT_TTL_HOURS = _float("DOCUMENT_TTL_HOURS", 24)   # 0 = keep forever
+CLEANUP_INTERVAL_MINUTES = _float("CLEANUP_INTERVAL_MINUTES", 30)  # how often expired documents are removed (0 = only at startup)
 # Flashcards, practice results and progress (SQLite). Kept when a document
 # expires from the vector store; removed when the student deletes it.
 STUDY_DB_PATH = Path(os.getenv("STUDY_DB_PATH", str(BASE_DIR / "data" / "studygen.db")))

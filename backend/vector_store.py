@@ -54,13 +54,59 @@ def _collection_name(document_id: str) -> str:
     return f"doc_{document_id}"
 
 
+def _expired(metadata: dict | None, now: float | None = None) -> bool:
+    ttl = config.DOCUMENT_TTL_HOURS
+    if ttl <= 0:
+        return False
+    created = float((metadata or {}).get("created_at", 0) or 0)
+    return created < (now or time.time()) - ttl * 3600
+
+
 def _collection(document_id: str):
     try:
-        return _get_client().get_collection(_collection_name(document_id), embedding_function=None)
+        collection = _get_client().get_collection(_collection_name(document_id), embedding_function=None)
     except DocumentNotFound:
         raise
     except Exception:  # chromadb raises NotFoundError / ValueError depending on version
         raise DocumentNotFound(document_id)
+    # Expired documents are gone the moment they expire, even between cleanups.
+    if _expired(collection.metadata):
+        delete_document(document_id)
+        _notify_deleted(document_id)
+        raise DocumentNotFound(document_id)
+    return collection
+
+
+# Called with each document id removed by expiry, so caches can forget it.
+_delete_listeners: list = []
+
+
+def on_delete(listener) -> None:
+    _delete_listeners.append(listener)
+
+
+def _notify_deleted(document_id: str) -> None:
+    for listener in _delete_listeners:
+        try:
+            listener(document_id)
+        except Exception:
+            logger.exception("Delete listener failed for %s", document_id)
+
+
+def touch(document_id: str) -> None:
+    """Restart the document's expiry clock (when the same PDF is uploaded again)."""
+    collection = _collection(document_id)
+    metadata = dict(collection.metadata or {})
+    metadata.pop("hnsw:space", None)  # fixed at creation; chromadb refuses to change it
+    metadata["created_at"] = time.time()
+    collection.modify(metadata=metadata)
+
+
+def expires_at(document_id: str) -> float | None:
+    if config.DOCUMENT_TTL_HOURS <= 0:
+        return None
+    created = float((_collection(document_id).metadata or {}).get("created_at", 0) or 0)
+    return created + config.DOCUMENT_TTL_HOURS * 3600
 
 
 def store_document(document_id: str, info: dict, chunks, vectors) -> None:
@@ -157,6 +203,7 @@ def delete_expired(ttl_hours: float) -> int:
             continue
         if created < cutoff:
             client.delete_collection(name)
+            _notify_deleted(name[len("doc_"):])
             removed += 1
     if removed:
         logger.info("Removed %d expired document(s)", removed)
