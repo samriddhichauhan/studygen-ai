@@ -16,14 +16,28 @@ STOPWORDS = frozenset(
 )
 
 
+def stem(token: str) -> str:
+    """Light plural stemming so "laws" matches "law" and "properties" matches
+    "property". Only plain words are changed; codes and numbers stay exact."""
+    if len(token) <= 3 or not token.isalpha():
+        return token
+    if token.endswith("ies") and len(token) > 4:
+        return token[:-3] + "y"
+    if token.endswith("es") and token[:-2].endswith(("ss", "sh", "ch", "x", "z")):
+        return token[:-2]
+    if token.endswith("s") and not token.endswith(("ss", "us", "is")):
+        return token[:-1]
+    return token
+
+
 def tokenize(text: str) -> list[str]:
     tokens = []
     for token in _TOKEN.findall(text.lower()):
         if token in STOPWORDS:
             continue
-        tokens.append(token)
+        tokens.append(stem(token))
         if "-" in token:  # "kestrel-7" also matches "kestrel"
-            tokens.extend(p for p in token.split("-") if p and p not in STOPWORDS)
+            tokens.extend(stem(p) for p in token.split("-") if p and p not in STOPWORDS)
     return tokens
 
 
