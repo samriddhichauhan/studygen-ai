@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 
 from pypdf import PdfReader
-from pypdf.errors import PdfReadError
+from pypdf.errors import DependencyError
 
 import config
 
@@ -81,17 +81,45 @@ def _metadata(reader: PdfReader) -> dict:
     return meta
 
 
+PASSWORD_MESSAGE = (
+    "This PDF is password-protected. Remove the password (for example by printing it to a new PDF) "
+    "and upload it again."
+)
+DAMAGED_MESSAGE = "The PDF could not be read. It may be damaged or not a real PDF; try saving it again."
+
+
+def _open(content: bytes) -> PdfReader:
+    """A reader for the PDF, decrypting it when it opens without a password.
+
+    Many textbooks and handouts are encrypted only to restrict printing or
+    copying: they open with an empty password and can be read normally."""
+    reader = PdfReader(io.BytesIO(content))
+    if reader.is_encrypted:
+        try:
+            ok = reader.decrypt("")
+        except DependencyError:
+            logger.warning("An encrypted PDF needs the 'cryptography' package to be read")
+            raise PdfProcessingError(
+                "This PDF is encrypted and the server can't decrypt it. Ask the administrator to "
+                "install the backend requirements again (the 'cryptography' package is missing)."
+            )
+        except Exception as exc:
+            logger.info("Could not decrypt PDF: %s", type(exc).__name__)
+            raise PdfProcessingError(PASSWORD_MESSAGE)
+        if not ok:  # PasswordType.NOT_DECRYPTED: a password is needed to open it
+            raise PdfProcessingError(PASSWORD_MESSAGE)
+    return reader
+
+
 def extract_pdf(content: bytes) -> ExtractedDocument:
     try:
-        reader = PdfReader(io.BytesIO(content))
-        if reader.is_encrypted:
-            raise PdfProcessingError("Password-protected PDFs are not supported.")
+        reader = _open(content)
         page_count = len(reader.pages)
     except PdfProcessingError:
         raise
-    except (PdfReadError, ValueError, KeyError, TypeError) as exc:
-        logger.warning("Could not parse PDF: %s", exc)
-        raise PdfProcessingError("The PDF could not be read. It may be damaged.")
+    except Exception as exc:  # pypdf raises many types for broken files
+        logger.warning("Could not parse PDF: %s: %s", type(exc).__name__, str(exc)[:200])
+        raise PdfProcessingError(DAMAGED_MESSAGE)
 
     if page_count == 0:
         raise PdfProcessingError("The PDF has no pages.")

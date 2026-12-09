@@ -11,7 +11,7 @@ import PdfViewer from "../features/workspace/PdfViewer";
 import SummaryPanel from "../features/workspace/SummaryPanel";
 import ChatPanel from "../features/workspace/ChatPanel";
 import QuizPanel from "../features/quiz/QuizPanel";
-import KeyPointsPanel from "../features/keypoints/KeyPointsPanel";
+import NotesPanel from "../features/notes/NotesPanel";
 import SavedPanel from "../features/saved/SavedPanel";
 import { useSaved } from "../lib/saved";
 import ExplainPanel from "../features/explain/ExplainPanel";
@@ -22,7 +22,7 @@ const TABS = [
   { id: "summary", label: "Summary", icon: "sparkles" },
   { id: "chat", label: "Chat", icon: "chat" },
   { id: "explain", label: "Explain", icon: "wand" },
-  { id: "keypoints", label: "Key points", icon: "bulb" },
+  { id: "keypoints", label: "Notes", icon: "book" },
   { id: "flashcards", label: "Flashcards", icon: "cards" },
   { id: "quiz", label: "Quiz", icon: "quiz" },
   { id: "practice", label: "Practice", icon: "pencil" },
@@ -209,12 +209,30 @@ function StudyView({ doc }) {
           }`}
         >
           <div className="shrink-0 border-b border-line px-3 sm:px-5">
-            <nav ref={tabBar} className="scrollbar-none -mb-px flex gap-1 overflow-x-auto" role="tablist" aria-label="Study tools">
+            <nav
+              ref={tabBar}
+              className="scrollbar-none -mb-px flex gap-1 overflow-x-auto"
+              role="tablist"
+              aria-label="Study tools"
+              onKeyDown={(e) => {
+                // Arrow keys, Home and End move between tabs (the ARIA tabs pattern).
+                const i = TABS.findIndex((t) => t.id === tab);
+                const next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: TABS.length - 1 }[e.key];
+                if (next === undefined) return;
+                e.preventDefault();
+                const target = TABS[(next + TABS.length) % TABS.length].id;
+                setTab(target);
+                requestAnimationFrame(() => document.getElementById(`tab-${target}`)?.focus());
+              }}
+            >
               {TABS.map((t) => (
                 <button
                   key={t.id}
                   type="button"
                   role="tab"
+                  id={`tab-${t.id}`}
+                  aria-controls="study-panel"
+                  tabIndex={tab === t.id ? 0 : -1}
                   aria-selected={tab === t.id}
                   onClick={() => setTab(t.id)}
                   className={`flex shrink-0 items-center gap-2 border-b-2 px-3 py-3 text-sm font-medium transition ${
@@ -232,7 +250,7 @@ function StudyView({ doc }) {
               ))}
             </nav>
           </div>
-          <div key={tab} className="min-h-0 flex-1 animate-fade-in overflow-y-auto" role="tabpanel">
+          <div key={tab} className="min-h-0 flex-1 animate-fade-in overflow-y-auto" role="tabpanel" id="study-panel" aria-labelledby={`tab-${tab}`}>
             {tab === "summary" && (
               <SummaryPanel doc={doc} loading={summarizing} onRetry={summarize} onPage={goToPage} onAsk={() => setTab("chat")} />
             )}
@@ -241,7 +259,7 @@ function StudyView({ doc }) {
             {tab === "flashcards" && <FlashcardsPanel doc={doc} onPage={goToPage} />}
             {tab === "practice" && <PracticePanel doc={doc} onPage={goToPage} />}
             {tab === "quiz" && <QuizPanel doc={doc} onPage={goToPage} />}
-            {tab === "keypoints" && <KeyPointsPanel doc={doc} onPage={goToPage} />}
+            {tab === "keypoints" && <NotesPanel doc={doc} onPage={goToPage} />}
             {tab === "saved" && <SavedPanel doc={doc} onPage={goToPage} onOpenTab={setTab} />}
           </div>
         </section>

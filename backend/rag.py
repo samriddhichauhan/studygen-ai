@@ -11,7 +11,7 @@ import numpy as np
 import config
 import embeddings
 import vector_store
-from chunking import chunk_pages
+from chunking import chunk_pages, search_text
 from keyword_search import BM25
 from gemini_client import call_model
 from pdf_processing import ExtractedDocument, extract_pdf
@@ -56,7 +56,7 @@ def ingest_pdf(content: bytes, filename: str) -> tuple[dict, ExtractedDocument]:
         return info, extracted
 
     chunks = chunk_pages(extracted.pages)
-    vectors = embeddings.embed_texts([c.text for c in chunks])
+    vectors = embeddings.embed_texts([c.search_text for c in chunks])
 
     document_id = vector_store.new_document_id()
     stored = {
@@ -94,7 +94,9 @@ def _keyword_index(document_id: str) -> tuple[list[dict], BM25, np.ndarray]:
             _index_cache.move_to_end(document_id)
             return _index_cache[document_id]
     rows = vector_store.all_chunks(document_id)
-    entry = (rows, BM25([r["text"] for r in rows]), np.array([r["embedding"] for r in rows], dtype=float))
+    # Headings are indexed with their chunks, so a section's name finds its text.
+    entry = (rows, BM25([search_text(r["text"], r.get("section", "")) for r in rows]),
+             np.array([r["embedding"] for r in rows], dtype=float))
     with _cache_lock:
         _index_cache[document_id] = entry
         while len(_index_cache) > 8:
@@ -139,7 +141,8 @@ def retrieve(document_id: str, question: str, k: int | None = None) -> list[dict
         pos, row = by_index[idx]
         score = round(float(cosine[pos]), 4)
         if score >= config.MIN_RELEVANCE or bm25.matches_rare_term(question, pos):
-            hits.append({"text": row["text"], "page": row["page"], "chunk_index": idx, "score": score})
+            hits.append({"text": row["text"], "page": row["page"], "chunk_index": idx, "score": score,
+                         "section": row.get("section", "")})
         if len(hits) == k:
             break
 
@@ -194,10 +197,18 @@ def retrieve_for_chat(document_id: str, question: str, history: list[dict]) -> l
     return hits
 
 
+def _label(hit: dict) -> str:
+    """[Page 3] or [Page 3 · Chapter 2: Forces]: the heading helps the model place the excerpt."""
+    section = hit.get("section") or ""
+    if section and not hit["text"].startswith(section):
+        return f"[Page {hit['page']} · {section}]"
+    return f"[Page {hit['page']}]"
+
+
 def build_prompt(question: str, hits: list[dict], history: list[dict] | None = None) -> str:
     # Excerpts in page order read more naturally than in score order.
     ordered = sorted(hits, key=lambda h: h["chunk_index"])
-    excerpts = "\n\n".join(f"[Page {h['page']}]\n{h['text']}" for h in ordered)
+    excerpts = "\n\n".join(f"{_label(h)}\n{h['text']}" for h in ordered)
     conversation = ""
     if history:
         lines = "\n".join(f"{'Student' if t['role'] == 'user' else 'Tutor'}: {t['text']}" for t in history)
@@ -228,6 +239,101 @@ def _sources(hits: list[dict]) -> list[dict]:
     ]
 
 
+_CITATION = re.compile(r"\s*\((?:on |see )?pages? (\d+(?:\s*(?:,|and|-|–)\s*\d+)*)\)", re.IGNORECASE)
+_NUMBER = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)*(?![\w])")
+_LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z(\"'])")
+MIN_CITATION_SUPPORT = 0.4
+
+
+def _cited_pages(text: str) -> list[int]:
+    pages = []
+    for match in _CITATION.finditer(text):
+        numbers = [int(n) for n in re.findall(r"\d+", match.group(1))]
+        if re.search(r"[-–]", match.group(1)) and len(numbers) == 2 and 0 <= numbers[1] - numbers[0] <= 20:
+            numbers = list(range(numbers[0], numbers[1] + 1))
+        pages.extend(numbers)
+    return pages
+
+
+_NUMBER_WORDS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+                 "fifteen sixteen seventeen eighteen nineteen twenty").split()
+
+
+def _numbers(text: str) -> set[str]:
+    """Numbers in the text, including small numbers written as words ("two" -> "2")."""
+    found = {n.replace(",", "") for n in _NUMBER.findall(text)}
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    found.update(str(i) for i, w in enumerate(_NUMBER_WORDS) if w in words)
+    return found
+
+
+def verify_citations(answer: str, hits: list[dict], question: str = "") -> tuple[str, list[int]]:
+    """Check every sentence of an answer against the excerpts it was written from.
+
+    - A cited page must be one of the excerpts' pages and its text must support
+      the sentence (share most of its content words). Otherwise the citation is
+      moved to the excerpt page that does support it, or removed.
+    - A sentence stating a number that appears in no excerpt (nor the question)
+      is dropped as unsupported, unless it is the only sentence.
+    Returns the checked answer and the pages it cites, in order of first use.
+    The answer is None when every sentence states numbers the excerpts don't
+    contain: nothing in it can be trusted.
+    """
+    from keyword_search import tokenize
+
+    page_tokens: dict[int, set[str]] = {}
+    for hit in hits:
+        page_tokens.setdefault(hit["page"], set()).update(tokenize(hit["text"]))
+    known_numbers = _numbers(" ".join(h["text"] for h in hits) + " " + question)
+
+    def support(tokens: set[str], page: int) -> float:
+        return len(tokens & page_tokens.get(page, set())) / len(tokens) if tokens else 0.0
+
+    lines_out, cited, dropped, kept = [], [], 0, 0
+    for line in answer.split("\n"):
+        marker = _LIST_MARKER.match(line)
+        prefix = marker.group(0) if marker else ""
+        body = line[len(prefix):]
+        sentences_out = []
+        for sentence in _SENTENCE.split(body) if body.strip() else []:
+            plain = _CITATION.sub("", sentence)
+            tokens = set(tokenize(plain))
+            invented = _numbers(plain) - known_numbers
+            if invented:
+                logger.info("Answer check: dropped a sentence with unsupported numbers %s", sorted(invented))
+                dropped += 1
+                sentences_out.append(None)
+                continue
+            pages = _cited_pages(sentence)
+            if pages:
+                good = [p for p in dict.fromkeys(pages) if support(tokens, p) >= MIN_CITATION_SUPPORT]
+                if not good:
+                    best = max(page_tokens, key=lambda p: support(tokens, p), default=None)
+                    if best is not None and support(tokens, best) >= MIN_CITATION_SUPPORT:
+                        good = [best]
+                if good != list(dict.fromkeys(pages)):
+                    logger.info("Answer check: citation %s changed to %s", pages, good)
+                label = ""
+                if good:
+                    label = f" (page {good[0]})" if len(good) == 1 else f" (pages {', '.join(map(str, good))})"
+                match = _CITATION.search(sentence)
+                trailing = re.search(r"[.!?]*$", plain.rstrip()).group(0)
+                core = plain.rstrip()[: len(plain.rstrip()) - len(trailing)] if trailing else plain.rstrip()
+                sentence = f"{core}{label}{trailing}" if match else sentence
+                cited.extend(good)
+            kept += 1
+            sentences_out.append(sentence)
+        text = " ".join(s for s in sentences_out if s)
+        if body.strip() and not text:
+            continue  # the whole line was unsupported
+        lines_out.append(prefix + text if body.strip() else line)
+
+    if kept == 0 and dropped:
+        return None, []
+    return "\n".join(lines_out).strip(), list(dict.fromkeys(cited))
+
+
 def answer_question(document_id: str, question: str, history: list[dict] | None = None) -> dict:
     """Raises vector_store.DocumentNotFound and gemini_client.AIError.
 
@@ -243,11 +349,15 @@ def answer_question(document_id: str, question: str, history: list[dict] | None 
     if "couldn't find that in the document" in answer.lower():
         return {"answer": NOT_FOUND_ANSWER, "sources": [], "pages": []}
 
-    return {
-        "answer": answer,
-        "sources": _sources(hits),
-        "pages": sorted({h["page"] for h in hits}),
-    }
+    # Citations must point at pages whose text supports the sentence.
+    answer, cited = verify_citations(answer, hits, question)
+    if answer is None:
+        return {"answer": NOT_FOUND_ANSWER, "sources": [], "pages": []}
+    pages = cited or sorted({h["page"] for h in hits})
+    # The excerpts the answer cites come first in the sources.
+    order = {p: i for i, p in enumerate(cited)}
+    sources = sorted(hits, key=lambda h: order.get(h["page"], len(order)))  # stable: retrieval order otherwise
+    return {"answer": answer, "sources": _sources(sources), "pages": pages}
 
 
 def answer_from_context(context: str, question: str) -> str:
@@ -267,35 +377,60 @@ Answer:"""
 # Whole-document summary
 # ---------------------------------------------------------------------------
 def _representative_text(rows: list[dict], budget: int) -> str:
-    """Pick the chunks closest to the section's average meaning, kept in reading order."""
+    """Chunks that cover the whole section, kept in reading order.
+
+    The section is cut into as many consecutive stretches as there is room for
+    chunks, and the most typical chunk of each stretch is taken. Picking only
+    chunks close to the section's overall average would skip any part that is
+    about something different, so summaries could miss whole topics."""
     if sum(len(r["text"]) for r in rows) <= budget:
         return "\n".join(r["text"] for r in rows)
+    average = sum(len(r["text"]) for r in rows) / len(rows)
+    slots = max(1, min(len(rows), int(budget // max(average, 1))))
     vectors = np.array([r["embedding"] for r in rows], dtype=float)
-    centroid = vectors.mean(axis=0)
-    ranked = np.argsort(-(vectors @ centroid))
     chosen, used = [], 0
-    for i in ranked:
-        length = len(rows[i]["text"])
+    for stretch in np.array_split(np.arange(len(rows)), slots):
+        if not len(stretch):
+            continue
+        centre = vectors[stretch].mean(axis=0)
+        best = int(stretch[np.argmax(vectors[stretch] @ centre)])
+        length = len(rows[best]["text"])
         if chosen and used + length > budget:
             continue
-        chosen.append(int(i))
+        chosen.append(best)
         used += length
     return "\n".join(rows[i]["text"] for i in sorted(chosen))
 
 
 _summary_cache: OrderedDict[str, str] = OrderedDict()
+_summary_locks: dict[str, threading.Lock] = {}
+
+
+def peek_summary(document_id: str) -> str | None:
+    """The cached summary, if there is one (never calls the model)."""
+    with _cache_lock:
+        return _summary_cache.get(document_id)
 
 
 def cached_summary(document_id: str) -> str:
-    """summarize_document, remembered for recently used documents."""
+    """summarize_document, remembered for recently used documents.
+
+    Simultaneous requests for the same document (the upload page and the
+    workspace, two tabs) share one generation instead of each calling Gemini."""
     with _cache_lock:
         if document_id in _summary_cache:
             return _summary_cache[document_id]
-    summary = summarize_document(document_id)
-    with _cache_lock:
-        _summary_cache[document_id] = summary
-        while len(_summary_cache) > 32:
-            _summary_cache.popitem(last=False)
+        lock = _summary_locks.setdefault(document_id, threading.Lock())
+    with lock:
+        with _cache_lock:
+            if document_id in _summary_cache:  # made while we waited
+                return _summary_cache[document_id]
+        summary = summarize_document(document_id)
+        with _cache_lock:
+            _summary_cache[document_id] = summary
+            while len(_summary_cache) > 32:
+                _summary_cache.popitem(last=False)
+            _summary_locks.pop(document_id, None)
     return summary
 
 
@@ -399,7 +534,7 @@ def explain(
         used += len(hit["text"])
 
     ordered = sorted(hits, key=lambda h: h["chunk_index"])
-    excerpts = "\n\n".join(f"[Page {h['page']}]\n{h['text']}" for h in ordered) or "(no other related text found)"
+    excerpts = "\n\n".join(f"{_label(h)}\n{h['text']}" for h in ordered) or "(no other related text found)"
     where = f" on page {page}" if page else ""
     conversation = ""
     if history:

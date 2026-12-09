@@ -9,6 +9,7 @@ pydantic==2.14.4
 
 # PDF text extraction
 pypdf==6.9.2
+cryptography==51.0.1         # lets pypdf open AES-encrypted PDFs that need no password
 
 # Calls to the Google Gemini API (REST; no Google SDK needed)
 requests==2.33.1

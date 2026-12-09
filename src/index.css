@@ -154,6 +154,60 @@
   .prose-study h4 { @apply mb-1 mt-4 text-[15px] font-semibold text-ink first:mt-0; }
   .prose-study strong { @apply font-semibold text-ink; }
   .prose-study code { @apply rounded bg-sunken px-1.5 py-0.5 font-mono text-[13px]; }
+  .prose-study ul ul, .prose-study ol ul { @apply mt-1 list-[circle]; }
+  .prose-study .table-wrap { @apply my-3 overflow-x-auto rounded-xl border border-line; }
+  .prose-study table { @apply w-full border-collapse text-[13.5px] leading-6; }
+  .prose-study th { @apply bg-sunken px-3 py-2 text-left font-semibold text-ink; }
+  .prose-study td { @apply border-t border-line px-3 py-2 align-top; }
+  .prose-study .callout { @apply my-3 rounded-xl border-l-4 border-accent/40 bg-sunken/70 px-4 py-2.5 text-[14px] leading-6; }
+  .prose-study .callout-ai { @apply border-warn/60 bg-warn/[0.07]; }
+  .prose-study .ai-label {
+    @apply whitespace-nowrap rounded-md bg-warn/10 px-1.5 py-px text-[11.5px] font-medium text-warn;
+  }
+
+  /* Study notes: real heading levels. */
+  .prose-notes h2 { @apply mb-1 mt-0 text-xl font-semibold leading-snug text-ink; }
+  .prose-notes h3 { @apply mb-2 mt-7 border-b border-line pb-1.5 text-[16.5px] font-semibold text-ink; }
+  .prose-notes h4 { @apply mb-1.5 mt-5 text-[15px] font-semibold text-ink; }
+  .prose-notes h5 { @apply mb-1 mt-4 text-[12px] font-semibold uppercase tracking-[0.08em] text-subtle; }
+  .prose-notes > p + h3, .prose-notes > ul + h3 { @apply mt-8; }
+  .prose-notes h3 + p, .prose-notes h3 + ul, .prose-notes h3 + ol { @apply mt-2; }
+  .prose-notes ul + p, .prose-notes ol + p, .prose-notes p + ol,
+  .prose-notes .table-wrap + p, .prose-notes .callout + p { @apply mt-3; }
+  .prose-notes ul + h5, .prose-notes p + h5, .prose-notes .callout + h5 { @apply mt-4; }
+}
+
+/* Printing study notes ("Download PDF"): only the notes, on white paper. */
+.print-notes { display: none; }
+@media print {
+  body.printing-notes > *:not(.print-notes) { display: none !important; }
+  body.printing-notes { background: #fff !important; }
+  body.printing-notes .print-notes {
+    display: block;
+    color: #1f1f2e;
+    font-size: 10.5pt;
+  }
+  .print-notes .prose-study { color: #1f1f2e; font-size: 10.5pt; line-height: 1.55; }
+  .print-notes h1 { font-size: 22pt; font-weight: 700; margin: 0 0 4pt; }
+  .print-notes .print-meta { color: #555; font-size: 9.5pt; margin-bottom: 14pt; }
+  .print-notes .print-toc { break-after: page; }
+  .print-notes .print-toc ol { list-style: decimal; padding-left: 18pt; }
+  .print-notes .print-toc li { margin: 2pt 0; }
+  .print-notes .print-toc ul { list-style: none; padding-left: 10pt; color: #555; font-size: 9.5pt; }
+  .print-notes .print-section { break-before: page; }
+  .print-notes .print-section:first-of-type { break-before: auto; }
+  .print-notes h2, .print-notes h3, .print-notes h4, .print-notes h5 { break-after: avoid; color: #1f1f2e; }
+  .print-notes h2 { font-size: 16pt; }
+  .print-notes h3 { font-size: 12.5pt; border-color: #ddd; }
+  .print-notes tr, .print-notes .callout, .print-notes li { break-inside: avoid; }
+  .print-notes th { background: #eef0fb !important; color: #1f1f2e; }
+  .print-notes td, .print-notes .table-wrap { border-color: #ddd !important; }
+  .print-notes .callout-ai { background: #fff8eb !important; border-color: #d97706 !important; }
+  .print-notes .ai-label { background: #fff3dc !important; color: #92400e !important; }
+  .print-notes code { background: #f1f1f4 !important; color: #1f1f2e; }
+  .print-notes button { color: inherit !important; text-decoration: none !important; }
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  @page { margin: 16mm 15mm; }
 }
 
 @layer utilities {

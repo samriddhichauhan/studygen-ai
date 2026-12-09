@@ -370,9 +370,10 @@ def test_progress_survives_expiry_and_is_removed_on_delete(client, card_model):
     assert r.status_code == 200
 
     assert client.delete(f"/documents/{doc}").status_code == 200
-    p = client.get("/progress", params={"document_id": doc}).json()
-    assert p["overall"]["questions_attempted"] == 0 and p["by_document"] == []
-    assert client.get(f"/documents/{doc}/flashcards").json()["cards"] == []
+    # Deleted means gone: the document is unknown, and nothing of it is left in progress.
+    assert client.get("/progress", params={"document_id": doc}).status_code == 404
+    assert client.get(f"/documents/{doc}/flashcards").status_code == 404
+    assert all(d["document_id"] != doc for d in client.get("/progress").json()["by_document"])
     assert client.delete(f"/documents/{doc}").status_code == 404
 
 
@@ -413,3 +414,28 @@ def test_practice_questions_keep_their_own_topic(client, practice_model):
     assert r.status_code == 200
     for q in r.json()["questions"]:
         assert q["topic"] == ("Layer facts" if q["type"] == "true_false" else "Earth science")
+
+
+def test_weak_topics_follow_recent_performance(client):
+    """A topic the student has since mastered is no longer weak; the worst topics come first."""
+    doc = upload(client, pages=3)
+
+    def session(topic, results):
+        r = client.post("/progress/sessions", json={"document_id": doc, "mode": "practice", "attempts": [
+            {"question": f"{topic} {i}", "topic": topic, "correct": ok, "page": 2} for i, ok in enumerate(results)]})
+        assert r.status_code == 200
+
+    session("Glaciers", [False] * 6)          # weak: 0 of 6
+    session("Erosion", [False, True])         # weak but with less evidence: 1 of 2
+    session("Volcanoes", [False] * 4)         # weak at first...
+    session("Volcanoes", [True] * 8)          # ...then 8 right in a row
+    weak = {w["topic"]: w for w in client.get("/progress", params={"document_id": doc}).json()["weak_topics"]}
+    assert "Volcanoes" not in weak
+    assert list(weak)[:2] == ["Glaciers", "Erosion"]
+    assert weak["Glaciers"]["pages"] == [2] and weak["Glaciers"]["total_attempts"] == 6
+
+    session("Glaciers", [True] * 5)           # improving, still weak over the latest 8 (5 of 8)
+    glaciers = next(w for w in client.get("/progress", params={"document_id": doc}).json()["weak_topics"]
+                    if w["topic"] == "Glaciers")
+    assert glaciers["attempts"] == 8 and glaciers["correct"] == 5 and glaciers["improving"] is True
+    assert "latest 8" in glaciers["reason"]

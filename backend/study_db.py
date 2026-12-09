@@ -5,7 +5,11 @@ vector store keeps documents for DOCUMENT_TTL_HOURS; this keeps the student's
 progress after a document expires, so the `documents` table remembers each
 document's name. Deleting a document deletes its study data too.
 
-StudyGen has no accounts: everything belongs to the one local user.
+StudyGen has no accounts. Each browser sends a random learner id (see
+main.learner_id); a document belongs to the learner who uploaded it, and every
+list, progress report and flashcard change is limited to that learner's
+documents. Requests without a learner id use the owner "local" (single-user
+installs and older clients).
 """
 import json
 import sqlite3
@@ -16,7 +20,7 @@ from contextlib import contextmanager
 
 import config
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS documents (
@@ -80,9 +84,27 @@ CREATE TABLE IF NOT EXISTS activity (
 CREATE INDEX IF NOT EXISTS activity_document ON activity (document_id);
 """
 
+# Schema changes after version 1, applied in order to existing databases.
+# Each entry upgrades the database to that version (index + 2).
+_MIGRATIONS = [
+    # 2: document owner (learner id) and content hash (duplicate uploads)
+    """
+    ALTER TABLE documents ADD COLUMN owner TEXT;
+    ALTER TABLE documents ADD COLUMN content_hash TEXT;
+    CREATE INDEX IF NOT EXISTS documents_owner ON documents (owner);
+    CREATE INDEX IF NOT EXISTS documents_hash ON documents (owner, content_hash);
+    CREATE INDEX IF NOT EXISTS flashcards_bookmarked ON flashcards (bookmarked);
+    CREATE INDEX IF NOT EXISTS attempts_created ON question_attempts (created_at);
+    CREATE INDEX IF NOT EXISTS reviews_created ON flashcard_reviews (created_at);
+    """,
+]
+
 # A topic is "weak" below this accuracy, once it has enough answers to judge.
 WEAK_ACCURACY = 0.7
 WEAK_MIN_ATTEMPTS = 2
+# A topic is judged on its latest answers, so one that has since been
+# mastered stops being reported as weak.
+RECENT_ATTEMPTS = 8
 
 _init_lock = threading.Lock()
 _initialised_path = None
@@ -102,11 +124,38 @@ def _connect() -> sqlite3.Connection:
     if _initialised_path != path:
         with _init_lock:
             if _initialised_path != path:
-                conn.executescript(_SCHEMA)
-                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-                conn.commit()
+                _migrate(conn)
                 _initialised_path = path
     return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Create the tables, then apply the migrations this database hasn't had."""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    conn.executescript(_SCHEMA)  # IF NOT EXISTS: creates version-1 tables only when missing
+    if version == 0:
+        version = 1
+    for target, script in enumerate(_MIGRATIONS, start=2):
+        if version < target:
+            conn.executescript(f"BEGIN; {script} PRAGMA user_version = {target}; COMMIT;")
+            version = target
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    conn.commit()
+
+
+def schema_version() -> int:
+    with _db() as db:
+        return db.execute("PRAGMA user_version").fetchone()[0]
+
+
+LOCAL_OWNER = "local"
+
+
+def _owned(owner: str | None) -> tuple[str, list]:
+    """SQL condition limiting document_id to the owner's documents ("" = no limit)."""
+    if owner is None:
+        return "", []
+    return "document_id IN (SELECT id FROM documents WHERE owner = ?)", [owner]
 
 
 @contextmanager
@@ -126,19 +175,49 @@ def _now() -> float:
 # ---------------------------------------------------------------------------
 # Documents
 # ---------------------------------------------------------------------------
-def upsert_document(document_id: str, name: str, page_count: int = 0) -> None:
+def upsert_document(document_id: str, name: str, page_count: int = 0, owner: str | None = None,
+                    content_hash: str | None = None) -> None:
+    """Add or update a document. An existing owner is never changed."""
     with _db() as db:
         db.execute(
-            """INSERT INTO documents (id, name, page_count, updated_at) VALUES (?, ?, ?, ?)
+            """INSERT INTO documents (id, name, page_count, updated_at, owner, content_hash) VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT (id) DO UPDATE SET name = excluded.name,
-               page_count = MAX(documents.page_count, excluded.page_count), updated_at = excluded.updated_at""",
-            (document_id, name[:255] or "document.pdf", int(page_count or 0), _now()),
+               page_count = MAX(documents.page_count, excluded.page_count), updated_at = excluded.updated_at,
+               owner = COALESCE(documents.owner, excluded.owner),
+               content_hash = COALESCE(excluded.content_hash, documents.content_hash)""",
+            (document_id, name[:255] or "document.pdf", int(page_count or 0), _now(), owner, content_hash),
         )
 
 
-def document_names() -> dict[str, str]:
+def owner_of(document_id: str) -> str | None:
+    """The document's owner; None if unknown or from before owners were recorded."""
     with _db() as db:
-        return {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM documents")}
+        row = db.execute("SELECT owner FROM documents WHERE id = ?", (document_id,)).fetchone()
+    return row["owner"] if row else None
+
+
+def claim_unowned(owner: str) -> int:
+    """Give documents recorded before learner ids existed (owner NULL) to this learner.
+    Only single-user databases have such documents, so the first learner is their user."""
+    with _db() as db:
+        return db.execute("UPDATE documents SET owner = ? WHERE owner IS NULL", (owner,)).rowcount
+
+
+def find_by_hash(owner: str, content_hash: str) -> list[str]:
+    """This learner's documents with the same file content, newest first."""
+    with _db() as db:
+        return [r["id"] for r in db.execute(
+            "SELECT id FROM documents WHERE owner = ? AND content_hash = ? ORDER BY updated_at DESC",
+            (owner, content_hash))]
+
+
+def document_names(owner: str | None = None) -> dict[str, str]:
+    query, args = "SELECT id, name FROM documents", []
+    if owner is not None:
+        query += " WHERE owner = ?"
+        args.append(owner)
+    with _db() as db:
+        return {r["id"]: r["name"] for r in db.execute(query, args)}
 
 
 def has_document(document_id: str) -> bool:
@@ -202,8 +281,13 @@ def replace_flashcards(document_id: str, cards: list[dict]) -> list[dict]:
     return list_flashcards(document_id)
 
 
-def list_flashcards(document_id: str | None = None, bookmarked: bool | None = None) -> list[dict]:
+def list_flashcards(document_id: str | None = None, bookmarked: bool | None = None,
+                    owner: str | None = None) -> list[dict]:
     query, args = "SELECT * FROM flashcards WHERE 1 = 1", []
+    condition, extra = _owned(owner)
+    if condition:
+        query += f" AND {condition}"
+        args += extra
     if document_id:
         query += " AND document_id = ?"
         args.append(document_id)
@@ -215,28 +299,28 @@ def list_flashcards(document_id: str | None = None, bookmarked: bool | None = No
         return [_card(r) for r in db.execute(query, args)]
 
 
-def get_flashcard(card_id: int) -> dict:
+def get_flashcard(card_id: int, owner: str | None = None) -> dict:
+    """The card; NotFound if it doesn't exist or belongs to another learner."""
+    condition, args = _owned(owner)
     with _db() as db:
-        row = db.execute("SELECT * FROM flashcards WHERE id = ?", (card_id,)).fetchone()
+        row = db.execute(f"SELECT * FROM flashcards WHERE id = ? {'AND ' + condition if condition else ''}",
+                         [card_id, *args]).fetchone()
     if row is None:
         raise NotFound(card_id)
     return _card(row)
 
 
-def set_bookmark(card_id: int, bookmarked: bool) -> dict:
+def set_bookmark(card_id: int, bookmarked: bool, owner: str | None = None) -> dict:
+    get_flashcard(card_id, owner)  # NotFound for another learner's card
     with _db() as db:
-        updated = db.execute("UPDATE flashcards SET bookmarked = ? WHERE id = ?", (int(bookmarked), card_id)).rowcount
-    if not updated:
-        raise NotFound(card_id)
-    return get_flashcard(card_id)
+        db.execute("UPDATE flashcards SET bookmarked = ? WHERE id = ?", (int(bookmarked), card_id))
+    return get_flashcard(card_id, owner)
 
 
-def record_review(card_id: int, result: str) -> dict:
+def record_review(card_id: int, result: str, owner: str | None = None) -> dict:
     now = _now()
+    row = get_flashcard(card_id, owner)  # NotFound for another learner's card
     with _db() as db:
-        row = db.execute("SELECT document_id, topic FROM flashcards WHERE id = ?", (card_id,)).fetchone()
-        if row is None:
-            raise NotFound(card_id)
         db.execute(
             "UPDATE flashcards SET review_count = review_count + 1, last_result = ?, last_reviewed_at = ? WHERE id = ?",
             (result, now, card_id),
@@ -245,7 +329,7 @@ def record_review(card_id: int, result: str) -> dict:
             "INSERT INTO flashcard_reviews (card_id, document_id, topic, result, created_at) VALUES (?, ?, ?, ?, ?)",
             (card_id, row["document_id"], row["topic"], result, now),
         )
-    return get_flashcard(card_id)
+    return get_flashcard(card_id, owner)
 
 
 # ---------------------------------------------------------------------------
@@ -290,20 +374,26 @@ def _pages_text(pages: list[int]) -> str:
 
 
 def weak_topics(db: sqlite3.Connection, where: str, args: list) -> list[dict]:
-    """Topics answered below WEAK_ACCURACY, and flashcard topics still being learnt."""
+    """Topics answered below WEAK_ACCURACY in their latest RECENT_ATTEMPTS
+    answers, and flashcard topics still being learnt."""
     topics: dict[tuple[str, str], dict] = {}
 
     def entry(doc_id, topic):
         key = (doc_id, topic.strip().lower())
         return topics.setdefault(key, {"document_id": doc_id, "topic": topic.strip(), "attempts": 0, "correct": 0,
-                                       "pages": [], "learning_cards": 0, "cards": 0})
+                                       "pages": [], "learning_cards": 0, "cards": 0, "history": []})
 
-    for r in db.execute(f"SELECT document_id, topic, correct, page FROM question_attempts {where}", args):
-        e = entry(r["document_id"], r["topic"])
-        e["attempts"] += 1
-        e["correct"] += r["correct"]
-        if not r["correct"] and r["page"]:
-            e["pages"].append(r["page"])
+    for r in db.execute(f"SELECT document_id, topic, correct, page FROM question_attempts {where} "
+                        "ORDER BY created_at, id", args):
+        entry(r["document_id"], r["topic"])["history"].append((r["correct"], r["page"]))
+    for e in topics.values():
+        recent = e["history"][-RECENT_ATTEMPTS:]
+        earlier = e["history"][:-RECENT_ATTEMPTS] or e["history"][: len(e["history"]) // 2]
+        e["attempts"] = len(recent)
+        e["correct"] = sum(c for c, _ in recent)
+        e["all_attempts"] = len(e["history"])
+        e["pages"] = [p for c, p in recent if not c and p]
+        e["earlier_accuracy"] = sum(c for c, _ in earlier) / len(earlier) if earlier else None
     for r in db.execute(f"SELECT document_id, topic, last_result, page FROM flashcards {where}", args):
         if r["last_result"] is None:
             continue
@@ -316,6 +406,8 @@ def weak_topics(db: sqlite3.Connection, where: str, args: list) -> list[dict]:
 
     weak = []
     for e in topics.values():
+        e.setdefault("all_attempts", 0)
+        e.setdefault("earlier_accuracy", None)
         accuracy = e["correct"] / e["attempts"] if e["attempts"] else None
         low_accuracy = e["attempts"] >= WEAK_MIN_ATTEMPTS and accuracy < WEAK_ACCURACY
         if not (low_accuracy or e["learning_cards"]):
@@ -323,7 +415,8 @@ def weak_topics(db: sqlite3.Connection, where: str, args: list) -> list[dict]:
         pages = _pages_text(e["pages"])
         reasons = []
         if e["attempts"]:
-            reasons.append(f"{e['correct']} of {e['attempts']} questions right")
+            latest = "latest " if e["all_attempts"] > e["attempts"] else ""
+            reasons.append(f"{e['correct']} of {latest}{e['attempts']} questions right")
         if e["learning_cards"]:
             reasons.append(f"{e['learning_cards']} flashcard{'s' if e['learning_cards'] > 1 else ''} still to learn")
         suggestion = (f"Re-read {pages}, then " if pages else "Review the summary and key points, then ") + (
@@ -335,20 +428,34 @@ def weak_topics(db: sqlite3.Connection, where: str, args: list) -> list[dict]:
             "attempts": e["attempts"],
             "correct": e["correct"],
             "accuracy": round(accuracy, 3) if accuracy is not None else None,
+            "total_attempts": e["all_attempts"],
+            "improving": bool(accuracy is not None and e["earlier_accuracy"] is not None
+                              and accuracy > e["earlier_accuracy"] + 0.15),
             "learning_cards": e["learning_cards"],
             "pages": sorted(set(e["pages"])),
             "reason": "; ".join(reasons),
             "suggestion": suggestion,
         })
-    # Lowest accuracy first; topics known only from flashcards after them.
-    weak.sort(key=lambda w: (w["accuracy"] if w["accuracy"] is not None else 1.0, -w["learning_cards"]))
+    # Most clearly weak first: wrong answers weigh more the more of them there
+    # are (0 of 6 before 0 of 2); topics known only from flashcards after them.
+    def severity(w):
+        if w["accuracy"] is None:
+            return (1, -w["learning_cards"])
+        return (0, -(w["attempts"] - w["correct"]) * (1 - w["accuracy"]) - 0.1 * w["learning_cards"])
+
+    weak.sort(key=severity)
     return weak[:12]
 
 
-def progress(document_id: str | None = None, days: int = 14) -> dict:
-    where, args = ("WHERE document_id = ?", [document_id]) if document_id else ("", [])
+def progress(document_id: str | None = None, days: int = 14, owner: str | None = None) -> dict:
+    """Progress for one document, or for all of the owner's documents."""
+    if document_id:
+        where, args = "WHERE document_id = ?", [document_id]
+    else:
+        condition, args = _owned(owner)
+        where = f"WHERE {condition}" if condition else ""
+    names = document_names(owner)
     with _db() as db:
-        names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM documents")}
         cards = db.execute(
             f"""SELECT COUNT(*) AS total, SUM(review_count > 0) AS reviewed, SUM(bookmarked) AS bookmarked,
                 SUM(last_result = 'known') AS known FROM flashcards {where}""", args).fetchone()
