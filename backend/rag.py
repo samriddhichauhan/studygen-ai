@@ -239,6 +239,101 @@ def _sources(hits: list[dict]) -> list[dict]:
     ]
 
 
+_CITATION = re.compile(r"\s*\((?:on |see )?pages? (\d+(?:\s*(?:,|and|-|–)\s*\d+)*)\)", re.IGNORECASE)
+_NUMBER = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)*(?![\w])")
+_LIST_MARKER = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z(\"'])")
+MIN_CITATION_SUPPORT = 0.4
+
+
+def _cited_pages(text: str) -> list[int]:
+    pages = []
+    for match in _CITATION.finditer(text):
+        numbers = [int(n) for n in re.findall(r"\d+", match.group(1))]
+        if re.search(r"[-–]", match.group(1)) and len(numbers) == 2 and 0 <= numbers[1] - numbers[0] <= 20:
+            numbers = list(range(numbers[0], numbers[1] + 1))
+        pages.extend(numbers)
+    return pages
+
+
+_NUMBER_WORDS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+                 "fifteen sixteen seventeen eighteen nineteen twenty").split()
+
+
+def _numbers(text: str) -> set[str]:
+    """Numbers in the text, including small numbers written as words ("two" -> "2")."""
+    found = {n.replace(",", "") for n in _NUMBER.findall(text)}
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    found.update(str(i) for i, w in enumerate(_NUMBER_WORDS) if w in words)
+    return found
+
+
+def verify_citations(answer: str, hits: list[dict], question: str = "") -> tuple[str, list[int]]:
+    """Check every sentence of an answer against the excerpts it was written from.
+
+    - A cited page must be one of the excerpts' pages and its text must support
+      the sentence (share most of its content words). Otherwise the citation is
+      moved to the excerpt page that does support it, or removed.
+    - A sentence stating a number that appears in no excerpt (nor the question)
+      is dropped as unsupported, unless it is the only sentence.
+    Returns the checked answer and the pages it cites, in order of first use.
+    The answer is None when every sentence states numbers the excerpts don't
+    contain: nothing in it can be trusted.
+    """
+    from keyword_search import tokenize
+
+    page_tokens: dict[int, set[str]] = {}
+    for hit in hits:
+        page_tokens.setdefault(hit["page"], set()).update(tokenize(hit["text"]))
+    known_numbers = _numbers(" ".join(h["text"] for h in hits) + " " + question)
+
+    def support(tokens: set[str], page: int) -> float:
+        return len(tokens & page_tokens.get(page, set())) / len(tokens) if tokens else 0.0
+
+    lines_out, cited, dropped, kept = [], [], 0, 0
+    for line in answer.split("\n"):
+        marker = _LIST_MARKER.match(line)
+        prefix = marker.group(0) if marker else ""
+        body = line[len(prefix):]
+        sentences_out = []
+        for sentence in _SENTENCE.split(body) if body.strip() else []:
+            plain = _CITATION.sub("", sentence)
+            tokens = set(tokenize(plain))
+            invented = _numbers(plain) - known_numbers
+            if invented:
+                logger.info("Answer check: dropped a sentence with unsupported numbers %s", sorted(invented))
+                dropped += 1
+                sentences_out.append(None)
+                continue
+            pages = _cited_pages(sentence)
+            if pages:
+                good = [p for p in dict.fromkeys(pages) if support(tokens, p) >= MIN_CITATION_SUPPORT]
+                if not good:
+                    best = max(page_tokens, key=lambda p: support(tokens, p), default=None)
+                    if best is not None and support(tokens, best) >= MIN_CITATION_SUPPORT:
+                        good = [best]
+                if good != list(dict.fromkeys(pages)):
+                    logger.info("Answer check: citation %s changed to %s", pages, good)
+                label = ""
+                if good:
+                    label = f" (page {good[0]})" if len(good) == 1 else f" (pages {', '.join(map(str, good))})"
+                match = _CITATION.search(sentence)
+                trailing = re.search(r"[.!?]*$", plain.rstrip()).group(0)
+                core = plain.rstrip()[: len(plain.rstrip()) - len(trailing)] if trailing else plain.rstrip()
+                sentence = f"{core}{label}{trailing}" if match else sentence
+                cited.extend(good)
+            kept += 1
+            sentences_out.append(sentence)
+        text = " ".join(s for s in sentences_out if s)
+        if body.strip() and not text:
+            continue  # the whole line was unsupported
+        lines_out.append(prefix + text if body.strip() else line)
+
+    if kept == 0 and dropped:
+        return None, []
+    return "\n".join(lines_out).strip(), list(dict.fromkeys(cited))
+
+
 def answer_question(document_id: str, question: str, history: list[dict] | None = None) -> dict:
     """Raises vector_store.DocumentNotFound and gemini_client.AIError.
 
@@ -254,11 +349,15 @@ def answer_question(document_id: str, question: str, history: list[dict] | None 
     if "couldn't find that in the document" in answer.lower():
         return {"answer": NOT_FOUND_ANSWER, "sources": [], "pages": []}
 
-    return {
-        "answer": answer,
-        "sources": _sources(hits),
-        "pages": sorted({h["page"] for h in hits}),
-    }
+    # Citations must point at pages whose text supports the sentence.
+    answer, cited = verify_citations(answer, hits, question)
+    if answer is None:
+        return {"answer": NOT_FOUND_ANSWER, "sources": [], "pages": []}
+    pages = cited or sorted({h["page"] for h in hits})
+    # The excerpts the answer cites come first in the sources.
+    order = {p: i for i, p in enumerate(cited)}
+    sources = sorted(hits, key=lambda h: order.get(h["page"], len(order)))  # stable: retrieval order otherwise
+    return {"answer": answer, "sources": _sources(sources), "pages": pages}
 
 
 def answer_from_context(context: str, question: str) -> str:
