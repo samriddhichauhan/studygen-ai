@@ -23,6 +23,12 @@ logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(messag
 logger = logging.getLogger("studygen")
 
 PREVIEW_CHARS = 2000
+SCANNED_MESSAGE = (
+    "No readable text was found in this PDF. It is probably scanned (its pages are pictures of text), "
+    "so it needs OCR (text recognition) first. Open it in a tool that can recognise text, for example "
+    "Google Drive (Open with > Google Docs) or a PDF editor's \"Recognise text\" option, save it as a new "
+    "PDF, and upload that."
+)
 
 
 @asynccontextmanager
@@ -103,10 +109,7 @@ def upload_pdf(file: UploadFile = File(...), summarize: bool = True):
     warnings = []
     summary, summary_error = None, None
     if not extracted.has_text:
-        summary_error = (
-            "No readable text was found in this PDF. It may be blank or a scanned image; "
-            "scanned PDFs need OCR, which StudyGen does not support yet."
-        )
+        summary_error = SCANNED_MESSAGE
     else:
         if extracted.pages_without_text:
             warnings.append(
