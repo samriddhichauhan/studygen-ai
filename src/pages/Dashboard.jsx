@@ -7,6 +7,7 @@ import { apiRequest } from "../api";
 import { deleteDocument } from "../lib/documents";
 import { loadQuizResults, questionTimestamps, updateDocument, useLibrary } from "../lib/library";
 import { loadSaved } from "../lib/saved";
+import { fetchProgress } from "../lib/study";
 import { displayName, plural, timeAgo } from "../lib/format";
 
 function greeting() {
@@ -25,6 +26,7 @@ export default function Dashboard() {
   const latest = docs.find((d) => !d.expired) || null;
   const summaries = docs.filter((d) => d.summary && !d.expired).sort((a, b) => (b.summaryAt || 0) - (a.summaryAt || 0));
   const stats = useStudyStats(docs);
+  const server = useServerProgress(backend);
 
   return (
     <div className="mx-auto max-w-6xl px-5 py-8 sm:px-8 sm:py-10">
@@ -56,7 +58,7 @@ export default function Dashboard() {
         <FirstRun />
       ) : (
         <>
-          <StatsRow stats={stats} />
+          <StatsRow stats={stats} server={server} />
           <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
             <div className="space-y-6">
               {latest ? <ContinueCard doc={latest} /> : <AllExpired />}
@@ -107,6 +109,22 @@ function useServerCheck(docs) {
   return status;
 }
 
+/** Overall progress from the server (the same figures as the Progress page). */
+function useServerProgress(backend) {
+  const [overall, setOverall] = useState(null);
+  useEffect(() => {
+    if (backend !== "online") return;
+    let active = true;
+    fetchProgress()
+      .then((p) => active && setOverall(p.overall))
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [backend]);
+  return overall;
+}
+
 /** Totals from this browser: documents, questions, finished quizzes and saved items. */
 function useStudyStats(docs) {
   return useMemo(() => {
@@ -131,32 +149,56 @@ function useStudyStats(docs) {
   }, [docs]);
 }
 
-function StatsRow({ stats }) {
+function StatsRow({ stats, server }) {
+  // Quiz and practice results are kept by the server; this browser's own record
+  // is only used while the server can't be reached.
+  const answered = server ? server.questions_attempted : null;
   const tiles = [
     { icon: "layers", label: "Documents", value: stats.documents, note: plural(stats.pages, "page") },
     { icon: "chat", label: "Questions asked", value: stats.questions, note: "in all documents" },
-    {
-      icon: "trophy",
-      label: "Quizzes finished",
-      value: stats.quizzes.length,
-      note: stats.average === null ? "none yet" : `${stats.average}% average`,
-    },
+    server
+      ? {
+          icon: "trophy",
+          label: "Quizzes & practice",
+          value: server.quizzes + server.practice_sessions,
+          note: answered ? `${Math.round(server.accuracy * 100)}% of ${answered} answers right` : "none yet",
+          to: "/progress",
+        }
+      : {
+          icon: "trophy",
+          label: "Quizzes finished",
+          value: stats.quizzes.length,
+          note: stats.average === null ? "none yet" : `${stats.average}% average`,
+        },
     { icon: "bookmark", label: "Saved", value: stats.savedTotal, note: "to revise" },
   ];
   return (
     <ul className="mt-8 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Study statistics">
-      {tiles.map((t) => (
-        <li key={t.label} className="card flex items-start gap-3 p-4">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
-            <Icon name={t.icon} size={17} />
-          </span>
-          <div className="min-w-0">
-            <p className="truncate text-[12px] text-subtle">{t.label}</p>
-            <p className="font-display text-2xl font-semibold leading-tight">{t.value}</p>
-            <p className="truncate text-[12px] text-muted">{t.note}</p>
-          </div>
-        </li>
-      ))}
+      {tiles.map((t) => {
+        const body = (
+          <>
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
+              <Icon name={t.icon} size={17} />
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-[12px] text-subtle">{t.label}</p>
+              <p className="font-display text-2xl font-semibold leading-tight">{t.value}</p>
+              <p className="truncate text-[12px] text-muted">{t.note}</p>
+            </div>
+          </>
+        );
+        return (
+          <li key={t.label}>
+            {t.to ? (
+              <Link to={t.to} className="card flex h-full items-start gap-3 p-4 transition hover:border-accent/40" title="See your progress">
+                {body}
+              </Link>
+            ) : (
+              <div className="card flex h-full items-start gap-3 p-4">{body}</div>
+            )}
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -257,18 +299,53 @@ function AllExpired() {
   );
 }
 
+const PAGE_SIZE = 8;
+
 function RecentDocuments({ docs, stats }) {
+  const [shown, setShown] = useState(PAGE_SIZE);
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const matching = q
+    ? docs.filter((d) => `${displayName(d)} ${d.filename} ${d.author || ""}`.toLowerCase().includes(q))
+    : docs;
+  const visible = matching.slice(0, shown);
+
   return (
     <section className="card">
-      <div className="flex items-center justify-between px-5 pb-2 pt-5 sm:px-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 pb-2 pt-5 sm:px-6">
         <h2 className="text-[15px] font-semibold">Your documents</h2>
-        <span className="text-sm text-subtle">{plural(docs.length, "document")}</span>
+        {docs.length > PAGE_SIZE ? (
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setShown(PAGE_SIZE);
+            }}
+            placeholder={`Search ${docs.length} documents…`}
+            aria-label="Search your documents"
+            className="input h-9 w-full max-w-[16rem] py-0 text-sm"
+          />
+        ) : (
+          <span className="text-sm text-subtle">{plural(docs.length, "document")}</span>
+        )}
       </div>
-      <ul className="divide-y divide-line px-2 pb-2">
-        {docs.map((d) => (
-          <DocumentRow key={d.id} doc={d} quiz={stats.lastQuiz[d.id]} saved={stats.saved[d.id] || 0} />
-        ))}
-      </ul>
+      {matching.length === 0 ? (
+        <p className="px-6 pb-6 pt-2 text-sm text-muted">No documents match “{query.trim()}”.</p>
+      ) : (
+        <ul className="divide-y divide-line px-2 pb-2">
+          {visible.map((d) => (
+            <DocumentRow key={d.id} doc={d} quiz={stats.lastQuiz[d.id]} saved={stats.saved[d.id] || 0} />
+          ))}
+        </ul>
+      )}
+      {matching.length > visible.length && (
+        <div className="border-t border-line px-5 py-3 text-center sm:px-6">
+          <button type="button" onClick={() => setShown((n) => n + PAGE_SIZE)} className="btn btn-ghost btn-sm">
+            Show more · {matching.length - visible.length} left
+          </button>
+        </div>
+      )}
     </section>
   );
 }
