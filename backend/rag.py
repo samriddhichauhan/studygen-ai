@@ -11,7 +11,7 @@ import numpy as np
 import config
 import embeddings
 import vector_store
-from chunking import chunk_pages
+from chunking import chunk_pages, search_text
 from keyword_search import BM25
 from gemini_client import call_model
 from pdf_processing import ExtractedDocument, extract_pdf
@@ -56,7 +56,7 @@ def ingest_pdf(content: bytes, filename: str) -> tuple[dict, ExtractedDocument]:
         return info, extracted
 
     chunks = chunk_pages(extracted.pages)
-    vectors = embeddings.embed_texts([c.text for c in chunks])
+    vectors = embeddings.embed_texts([c.search_text for c in chunks])
 
     document_id = vector_store.new_document_id()
     stored = {
@@ -94,7 +94,9 @@ def _keyword_index(document_id: str) -> tuple[list[dict], BM25, np.ndarray]:
             _index_cache.move_to_end(document_id)
             return _index_cache[document_id]
     rows = vector_store.all_chunks(document_id)
-    entry = (rows, BM25([r["text"] for r in rows]), np.array([r["embedding"] for r in rows], dtype=float))
+    # Headings are indexed with their chunks, so a section's name finds its text.
+    entry = (rows, BM25([search_text(r["text"], r.get("section", "")) for r in rows]),
+             np.array([r["embedding"] for r in rows], dtype=float))
     with _cache_lock:
         _index_cache[document_id] = entry
         while len(_index_cache) > 8:
@@ -139,7 +141,8 @@ def retrieve(document_id: str, question: str, k: int | None = None) -> list[dict
         pos, row = by_index[idx]
         score = round(float(cosine[pos]), 4)
         if score >= config.MIN_RELEVANCE or bm25.matches_rare_term(question, pos):
-            hits.append({"text": row["text"], "page": row["page"], "chunk_index": idx, "score": score})
+            hits.append({"text": row["text"], "page": row["page"], "chunk_index": idx, "score": score,
+                         "section": row.get("section", "")})
         if len(hits) == k:
             break
 
@@ -194,10 +197,18 @@ def retrieve_for_chat(document_id: str, question: str, history: list[dict]) -> l
     return hits
 
 
+def _label(hit: dict) -> str:
+    """[Page 3] or [Page 3 · Chapter 2: Forces]: the heading helps the model place the excerpt."""
+    section = hit.get("section") or ""
+    if section and not hit["text"].startswith(section):
+        return f"[Page {hit['page']} · {section}]"
+    return f"[Page {hit['page']}]"
+
+
 def build_prompt(question: str, hits: list[dict], history: list[dict] | None = None) -> str:
     # Excerpts in page order read more naturally than in score order.
     ordered = sorted(hits, key=lambda h: h["chunk_index"])
-    excerpts = "\n\n".join(f"[Page {h['page']}]\n{h['text']}" for h in ordered)
+    excerpts = "\n\n".join(f"{_label(h)}\n{h['text']}" for h in ordered)
     conversation = ""
     if history:
         lines = "\n".join(f"{'Student' if t['role'] == 'user' else 'Tutor'}: {t['text']}" for t in history)
@@ -399,7 +410,7 @@ def explain(
         used += len(hit["text"])
 
     ordered = sorted(hits, key=lambda h: h["chunk_index"])
-    excerpts = "\n\n".join(f"[Page {h['page']}]\n{h['text']}" for h in ordered) or "(no other related text found)"
+    excerpts = "\n\n".join(f"{_label(h)}\n{h['text']}" for h in ordered) or "(no other related text found)"
     where = f" on page {page}" if page else ""
     conversation = ""
     if history:

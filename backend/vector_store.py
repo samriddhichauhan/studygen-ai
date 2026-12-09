@@ -80,7 +80,8 @@ def store_document(document_id: str, info: dict, chunks, vectors) -> None:
                 documents=[c.text for c in part],
                 embeddings=vectors[start:start + batch],
                 metadatas=[
-                    {"document_id": document_id, "page": c.page, "chunk_index": c.index}
+                    {"document_id": document_id, "page": c.page, "chunk_index": c.index,
+                     "section": getattr(c, "section", "")[:200]}
                     for c in part
                 ],
             )
@@ -118,7 +119,8 @@ def all_chunks(document_id: str) -> list[dict]:
     """Every chunk with its vector, in document order."""
     result = _collection(document_id).get(include=["documents", "metadatas", "embeddings"])
     rows = [
-        {"text": t, "page": int(m["page"]), "chunk_index": int(m["chunk_index"]), "embedding": e}
+        {"text": t, "page": int(m["page"]), "chunk_index": int(m["chunk_index"]), "embedding": e,
+         "section": m.get("section", "")}
         for t, m, e in zip(result["documents"], result["metadatas"], result["embeddings"])
     ]
     return sorted(rows, key=lambda r: r["chunk_index"])

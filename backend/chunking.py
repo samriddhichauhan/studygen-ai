@@ -1,7 +1,10 @@
 """Split pages into overlapping, sentence-aligned chunks.
 
 Chunks never cross a page boundary, so every chunk has exactly one page
-number and answers can cite pages precisely.
+number and answers can cite pages precisely. Each chunk also records the
+section heading it falls under ("Chapter 3: Newton's Laws"), which is added to
+the text used for searching and shown to the model with the excerpt, so a
+passage that never repeats its topic's name can still be found by it.
 """
 import re
 from dataclasses import dataclass
@@ -18,6 +21,56 @@ class Chunk:
     index: int   # position in the whole document, 0-based
     page: int    # 1-based page number
     text: str
+    section: str = ""  # the heading this chunk falls under ("" before the first heading)
+
+    @property
+    def search_text(self) -> str:
+        """The text embedded and keyword-indexed: the heading gives context."""
+        return search_text(self.text, self.section)
+
+
+def search_text(text: str, section: str) -> str:
+    if not section or text.startswith(section):
+        return text
+    return f"{section}\n{text}"
+
+
+_KEYWORD_HEADING = re.compile(
+    r"^(?:chapter|unit|section|part|lesson|module|topic|appendix)\s+(?:\d+|[ivxlc]+|[a-z])\b", re.IGNORECASE)
+_NUMBERED_HEADING = re.compile(r"^\d+(?:\.\d+){1,3}\.?\s+[A-Z]|^\d+\s+[A-Z][a-z]")
+
+
+def is_heading(line: str) -> bool:
+    """A chapter or section title: "Chapter 3: Forces", "2.4 Friction", "KINEMATICS".
+
+    Deliberately strict: a sentence, a list step ("1. Measure the mass") or a
+    table row must never be taken for a heading."""
+    line = line.strip()
+    words = line.split()
+    if not 3 <= len(line) <= 90 or not 1 <= len(words) <= 12 or line[-1] in ".,;?!":
+        return False
+    letters = sum(c.isalpha() for c in line)
+    if letters < 0.5 * len(line.replace(" ", "")):
+        return False  # mostly numbers: a table row or a formula
+    if _KEYWORD_HEADING.match(line) or _NUMBERED_HEADING.match(line):
+        return True
+    return line.isupper() and letters >= 4 and len(words) <= 8
+
+
+def _sections(text: str, current: str) -> list[tuple[str, str]]:
+    """Split a page's text at headings: [(heading, text under it), ...]."""
+    parts: list[tuple[str, list[str]]] = [(current, [])]
+    for line in text.split("\n"):
+        if is_heading(line):
+            parts.append((" ".join(line.split()), [line]))
+        else:
+            parts[-1][1].append(line)
+    out = []
+    for heading, body in parts:
+        body_text = "\n".join(body).strip()
+        if body_text:
+            out.append((heading, body_text))
+    return out
 
 
 def split_sentences(text: str) -> list[str]:
@@ -73,7 +126,10 @@ def chunk_pages(
     size = size or config.CHUNK_SIZE
     overlap = config.CHUNK_OVERLAP if overlap is None else overlap
     chunks: list[Chunk] = []
+    section = ""
     for page in pages:
-        for text in chunk_text(page.text, size, overlap):
-            chunks.append(Chunk(index=len(chunks), page=page.number, text=text))
+        for section, text in _sections(page.text, section):
+            for piece in chunk_text(text, size, overlap):
+                chunks.append(Chunk(index=len(chunks), page=page.number, text=piece, section=section))
+        # The last heading carries over to the next page.
     return chunks

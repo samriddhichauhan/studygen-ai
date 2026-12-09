@@ -86,3 +86,53 @@ def test_chunks_keep_page_numbers_and_never_cross_pages():
         word = {1: "Alpha", 2: "Beta", 5: "Gamma"}[c.page]
         assert set(c.text.replace(".", "").split()) == {word, "fact"}
     assert [c.index for c in chunks] == list(range(len(chunks)))
+
+
+# ---------------------------------------------------------------------------
+# Section headings
+# ---------------------------------------------------------------------------
+
+from chunking import is_heading  # noqa: E402  (grouped with the heading tests)
+
+
+@pytest.mark.parametrize("line, heading", [
+    ("Chapter 3: Newton's Laws", True),
+    ("UNIT 2 Cells and Tissues", True),
+    ("2.4 Friction and Drag", True),
+    ("KINEMATICS", True),
+    ("1. Measure the mass of the trolley", False),   # a list step
+    ("Speed tells us how fast an object moves.", False),
+    ("12  34  56  78", False),                         # a table row
+    ("F = m x a", False),                              # a formula
+    ("Chapter one describes motion in detail", False),
+])
+def test_headings_are_recognised_strictly(line, heading):
+    assert is_heading(line) is heading
+
+
+def test_chunks_carry_their_section_heading_across_pages():
+    pages = [Page(1, "Chapter 1: Motion\nSpeed is distance over time.\n2.1 Velocity\nVelocity has a direction."),
+             Page(2, "It changes whenever the object turns.")]
+    chunks = chunk_pages(pages)
+    assert [(c.page, c.section) for c in chunks] == [
+        (1, "Chapter 1: Motion"), (1, "2.1 Velocity"), (2, "2.1 Velocity")]
+    # No text is lost, and the heading is searched with the text under it.
+    joined = " ".join(c.text for c in chunks)
+    for word in ("Motion", "Speed", "Velocity", "direction", "turns"):
+        assert word in joined
+    assert chunks[2].search_text.startswith("2.1 Velocity\n")
+
+
+def test_a_section_is_found_by_its_heading():
+    import rag
+
+    pages = [
+        "Chapter 1: Photosynthesis\nPlants turn light into chemical energy in their leaves.",
+        "Chapter 2: Respiration\nCells release energy from glucose.",
+        "Chapter 3: Osmosis\nWater moves across a membrane from a dilute to a concentrated solution.",
+        "It stops when both sides are equally concentrated.",
+    ]
+    info, _ = rag.ingest_pdf(make_pdf(pages), "biology.pdf")
+    hits = rag.retrieve(info["document_id"], "What does the osmosis chapter say about when it stops?")
+    assert hits and hits[0]["page"] in (3, 4)
+    assert any(h["page"] == 4 and h["section"] == "Chapter 3: Osmosis" for h in hits)
