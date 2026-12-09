@@ -186,11 +186,7 @@ export default function ChatPanel({ doc, onPage }) {
             <span>
               Answers come only from this PDF. Follow-up questions remember your last few questions.
             </span>
-            {!empty && (
-              <button type="button" onClick={clear} disabled={busy} className="rounded px-1 hover:text-ink">
-                Clear chat
-              </button>
-            )}
+            {!empty && <ClearChat onClear={clear} disabled={busy} />}
           </div>
         </div>
       </div>
@@ -317,5 +313,31 @@ function TutorMessage({ msg, docId, question, onPage, onRetry }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** Two clicks to clear: the conversation can't be brought back. */
+function ClearChat({ onClear, disabled }) {
+  const [confirming, setConfirming] = useState(false);
+  useEffect(() => {
+    if (!confirming) return;
+    const t = setTimeout(() => setConfirming(false), 3500);
+    return () => clearTimeout(t);
+  }, [confirming]);
+  return confirming ? (
+    <button
+      type="button"
+      onClick={() => {
+        setConfirming(false);
+        onClear();
+      }}
+      className="rounded px-1 font-medium text-danger hover:underline"
+    >
+      Clear the whole chat?
+    </button>
+  ) : (
+    <button type="button" onClick={() => setConfirming(true)} disabled={disabled} className="rounded px-1 hover:text-ink">
+      Clear chat
+    </button>
   );
 }
