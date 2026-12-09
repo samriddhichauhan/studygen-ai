@@ -180,20 +180,39 @@ def upload_pdf(file: UploadFile = File(...), summarize: bool = True, learner: st
         )
     if not content:
         raise HTTPException(status_code=400, detail="The uploaded file is empty.")
-    if not content.lstrip()[:5] == b"%PDF-":
+    # The signature must be in the first KB (as PDF readers require), whatever the
+    # file is called; the extension alone proves nothing.
+    if b"%PDF-" not in content[:1024]:
         raise HTTPException(status_code=400, detail="The file is not a valid PDF.")
 
+    # The same file uploaded again by the same learner: reuse its index instead of
+    # processing it again (no re-embedding, cached summary and key points kept).
+    content_hash = hashlib.sha256(content).hexdigest()
+    duplicate = _existing_upload(learner, content_hash, display_name) if config.DEDUPLICATE_UPLOADS else None
+    if duplicate:
+        if summarize and not duplicate["summary"]:
+            try:
+                duplicate["summary"] = rag.cached_summary(duplicate["document_id"])
+            except AIError as exc:
+                duplicate["summary_error"] = exc.message
+        return duplicate
+
+    if not _upload_slots.acquire(timeout=config.UPLOAD_QUEUE_SECONDS):
+        raise HTTPException(status_code=503, detail="The server is busy processing other PDFs. Please try again in a minute.")
     # The PDF is processed in memory: the user-supplied filename never touches a path.
     try:
         info, extracted = rag.ingest_pdf(content, display_name)
     except PdfProcessingError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message)
     except Exception:
-        logger.exception("Failed to process %r", display_name)
+        logger.exception("Failed to process an upload")
         raise HTTPException(status_code=500, detail="Something went wrong while processing the PDF.")
+    finally:
+        _upload_slots.release()
 
     if info.get("document_id"):
-        study_db.upsert_document(info["document_id"], display_name, extracted.page_count)
+        study_db.upsert_document(info["document_id"], display_name, extracted.page_count,
+                                 owner=learner, content_hash=content_hash)
 
     warnings = []
     summary, summary_error = None, None
@@ -217,12 +236,54 @@ def upload_pdf(file: UploadFile = File(...), summarize: bool = True, learner: st
     full_text = extracted.full_text
     return {
         **info,
+        "duplicate": False,
         "extracted_text": full_text[:PREVIEW_CHARS],
         "text_truncated": len(full_text) > PREVIEW_CHARS,
         "summary": summary,
         "summary_error": summary_error,
         "warnings": warnings,
     }
+
+
+def _existing_upload(learner: str, content_hash: str, display_name: str) -> dict | None:
+    """The upload response for an identical PDF this learner already has, if it is still indexed."""
+    for document_id in study_db.find_by_hash(learner, content_hash):
+        try:
+            vector_store.touch(document_id)  # a fresh 24 hours
+            info = vector_store.document_info(document_id)
+            rows = vector_store.all_chunks(document_id)
+        except vector_store.DocumentNotFound:
+            continue
+        logger.info("Upload is a duplicate of %s; reusing its index", document_id)
+        study_db.upsert_document(document_id, display_name, info.get("page_count") or 0)
+        without = [int(p) for p in str(info.get("pages_without_text") or "").split(",") if p.strip().isdigit()]
+        preview, total = "", 0
+        for row in rows:
+            total += len(row["text"]) + 2
+            if len(preview) < PREVIEW_CHARS:
+                preview += ("\n\n" if preview else "") + row["text"]
+        warnings = []
+        if without:
+            warnings.append(
+                f"{len(without)} of {info.get('page_count')} pages have no readable text (page {_page_list(without)}); "
+                "they may be scanned images and cannot be searched."
+            )
+        return {
+            "document_id": document_id,
+            "filename": display_name,
+            "page_count": info.get("page_count") or 0,
+            "pages_with_text": info.get("pages_with_text") or 0,
+            "pages_without_text": without,
+            "chunk_count": info.get("chunk_count") or len(rows),
+            "metadata": {k[4:]: v for k, v in info.items() if k.startswith("pdf_")},
+            "extracted_text": preview[:PREVIEW_CHARS],
+            "text_truncated": total > PREVIEW_CHARS,
+            "summary": rag.peek_summary(document_id),
+            "summary_error": None,
+            "warnings": warnings,
+            "duplicate": True,
+        }
+    return None
 
 
 # ---------------------------------------------------------------------------

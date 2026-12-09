@@ -56,3 +56,13 @@ def cooking_id():
 
     info, _ = rag.ingest_pdf(make_pdf(COOKING_PAGES, title="Recipes"), "recipes.pdf")
     return info["document_id"]
+
+
+@pytest.fixture(autouse=True)
+def _no_upload_dedup(monkeypatch):
+    """Tests upload the same generated PDFs many times and expect each to be
+    processed; the deduplication test turns this back on."""
+    import config
+
+    monkeypatch.setattr(config, "DEDUPLICATE_UPLOADS", False)
+    yield

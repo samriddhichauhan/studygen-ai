@@ -66,10 +66,13 @@ function sorted(docs) {
   return [...docs].sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0));
 }
 
-/** Builds a library entry from the /upload-pdf response. */
+/** Builds a library entry from the /upload-pdf response. The same PDF uploaded
+ * again comes back with the same id: its summary and history here are kept. */
 export function addFromUpload(data) {
   const now = Date.now();
+  const existing = read().find((d) => d.id === data.document_id);
   const doc = {
+    ...(existing || {}),
     id: data.document_id,
     filename: data.filename || "Untitled.pdf",
     title: data.metadata?.title || "",
@@ -81,10 +84,10 @@ export function addFromUpload(data) {
     preview: data.extracted_text || "",
     previewTruncated: Boolean(data.text_truncated),
     warnings: data.warnings || [],
-    summary: data.summary || "",
+    summary: data.summary || existing?.summary || "",
     summaryError: data.summary_error || "",
-    summaryAt: data.summary ? now : null,
-    uploadedAt: now,
+    summaryAt: data.summary ? now : existing?.summaryAt || null,
+    uploadedAt: existing?.uploadedAt || now,
     lastOpenedAt: now,
     expired: false,
   };
