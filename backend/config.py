@@ -93,6 +93,22 @@ PRACTICE_MAX_QUESTIONS = _int("PRACTICE_MAX_QUESTIONS", 20)
 KEYPOINTS_MAX_SECTIONS = _int("KEYPOINTS_MAX_SECTIONS", 6)
 KEYPOINTS_SECTION_CHARS = _int("KEYPOINTS_SECTION_CHARS", 8000)
 
+# ---- Study notes (the Notes tab) ----
+# Every page is sent to the model, in consecutive parts of at most this many
+# characters (one Gemini request per part). Detailed notes use smaller parts
+# so each gets more room for explanation.
+NOTES_DETAILED_PART_CHARS = _int("NOTES_DETAILED_PART_CHARS", 14000)
+NOTES_CONCISE_PART_CHARS = _int("NOTES_CONCISE_PART_CHARS", 30000)
+# Very long PDFs: parts grow so there are never more than this many requests
+# (plus at most one fill-in request per part for topics the notes missed).
+NOTES_MAX_PARTS = _int("NOTES_MAX_PARTS", 40)
+# Output budget per part (Gemini Flash models allow far more).
+NOTES_DETAILED_MAX_TOKENS = _int("NOTES_DETAILED_MAX_TOKENS", 16000)
+NOTES_CONCISE_MAX_TOKENS = _int("NOTES_CONCISE_MAX_TOKENS", 8000)
+# After a part is written, pages whose content barely appears in its notes get
+# one extra "fill in what was missed" request (0 = off).
+NOTES_FILL_IN = os.getenv("NOTES_FILL_IN", "1").strip().lower() not in ("0", "false", "no", "off")
+
 # A generated statement is kept only if it is this similar (cosine) to some
 # chunk of the document, so general-knowledge filler is dropped.
 STUDY_MIN_SUPPORT = _float("STUDY_MIN_SUPPORT", 0.35)
