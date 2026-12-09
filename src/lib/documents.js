@@ -1,4 +1,4 @@
-import { apiRequest } from "../api";
+import { apiRequest, apiUpload } from "../api";
 import { addFromUpload, getDocument, removeDocument, updateDocument } from "./library";
 import { deletePdf, savePdf } from "./pdfStore";
 
@@ -15,25 +15,30 @@ export function validatePdf(file) {
 
 /**
  * Uploads and indexes a PDF. Resolves to the library entry.
+ * onProgress({ stage: "uploading" | "processing", fraction }) follows the upload.
  * The summary is generated afterwards (see requestSummary) so this returns
  * as soon as the document is searchable.
  */
-export async function uploadPdf(file) {
+export async function uploadPdf(file, onProgress) {
   const problem = validatePdf(file);
   if (problem) throw new Error(problem);
 
   const form = new FormData();
   form.append("file", file);
-  const data = await apiRequest("/upload-pdf?summarize=false", { method: "POST", body: form });
+  onProgress?.({ stage: "uploading", fraction: 0 });
+  const data = await apiUpload("/upload-pdf?summarize=false", form, (fraction) =>
+    onProgress?.(fraction >= 1 ? { stage: "processing", fraction: 1 } : { stage: "uploading", fraction })
+  );
 
   if (!data.document_id) {
     // Blank or scanned PDF: nothing to search, so nothing to open.
     throw new Error(
-      data.warnings?.[0] ||
-        "No readable text was found in this PDF. Scanned PDFs need OCR, which StudyGen doesn't support yet."
+      data.summary_error ||
+        data.warnings?.[0] ||
+        "No readable text was found in this PDF. It is probably scanned, so it needs OCR (text recognition) first."
     );
   }
-  const doc = addFromUpload(data);
+  const doc = { ...addFromUpload(data), duplicate: Boolean(data.duplicate) };
   await savePdf(doc.id, file);
   return doc;
 }

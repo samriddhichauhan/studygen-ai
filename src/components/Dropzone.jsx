@@ -14,6 +14,7 @@ export default function Dropzone({ size = "lg", className = "" }) {
   const input = useRef(null);
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(null); // file name while uploading
+  const [progress, setProgress] = useState({ stage: "uploading", fraction: 0 });
   const [error, setError] = useState("");
 
   async function handleFile(file) {
@@ -25,9 +26,13 @@ export default function Dropzone({ size = "lg", className = "" }) {
     }
     setError("");
     setBusy(file.name);
+    setProgress({ stage: "uploading", fraction: 0 });
     try {
-      const doc = await uploadPdf(file);
-      toast.success("Ready to study", `${doc.filename} · ${doc.pageCount} pages indexed`);
+      const doc = await uploadPdf(file, setProgress);
+      toast.success(
+        doc.duplicate ? "You've uploaded this PDF before" : "Ready to study",
+        doc.duplicate ? `Opened ${doc.filename} with its summary and progress` : `${doc.filename} · ${doc.pageCount} pages indexed`
+      );
       navigate(`/study/${doc.id}`);
     } catch (err) {
       setError(err.message);
@@ -79,12 +84,32 @@ export default function Dropzone({ size = "lg", className = "" }) {
             </div>
             <div className="max-w-full">
               <p className="truncate font-medium">{busy}</p>
-              <p className="mt-1 text-sm text-muted">Reading every page and building your study index…</p>
+              <p className="mt-1 text-sm text-muted" aria-live="polite">
+                {progress.stage === "uploading"
+                  ? `Uploading… ${Math.round(progress.fraction * 100)}%`
+                  : "Reading every page and building your study index…"}
+              </p>
             </div>
-            <div className="h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-sunken">
-              <div className="h-full w-2/5 animate-progress rounded-full" style={{ backgroundImage: "var(--gradient-accent)" }} />
+            <div
+              className="h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-sunken"
+              role="progressbar"
+              aria-label={progress.stage === "uploading" ? "Upload progress" : "Processing the PDF"}
+              {...(progress.stage === "uploading"
+                ? { "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": Math.round(progress.fraction * 100) }
+                : {})}
+            >
+              {progress.stage === "uploading" ? (
+                <div
+                  className="h-full rounded-full transition-[width] duration-200"
+                  style={{ width: `${Math.max(4, progress.fraction * 100)}%`, backgroundImage: "var(--gradient-accent)" }}
+                />
+              ) : (
+                <div className="h-full w-2/5 animate-progress rounded-full" style={{ backgroundImage: "var(--gradient-accent)" }} />
+              )}
             </div>
-            <p className="text-xs text-subtle">Large PDFs can take a minute.</p>
+            <p className="text-xs text-subtle">
+              {progress.stage === "uploading" ? "Step 1 of 2: sending the file" : "Step 2 of 2: large PDFs can take a minute"}
+            </p>
           </>
         ) : (
           <>

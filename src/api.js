@@ -64,6 +64,70 @@ export async function apiRequest(path, options = {}) {
   return data;
 }
 
+/** POST JSON and receive a file (e.g. a .docx export) as a Blob. */
+export async function apiDownload(path, body) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      method: "POST",
+      headers: withLearner({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+    });
+  } catch {
+    const err = new Error(`Cannot reach the StudyGen server at ${API_BASE_URL}. Make sure the backend is running.`);
+    err.status = 0;
+    throw err;
+  }
+  if (!response.ok) {
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      /* not JSON */
+    }
+    const err = new Error(errorMessage(data) || `Server error (HTTP ${response.status}).`);
+    err.status = response.status;
+    throw err;
+  }
+  return response.blob();
+}
+
+/**
+ * POST a form with upload progress (fetch can't report it). onProgress gets
+ * the fraction sent, 0 to 1; once everything is sent the server is processing.
+ */
+export function apiUpload(path, form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API_BASE_URL}${path}`);
+    xhr.setRequestHeader("X-StudyGen-Learner", learnerId());
+    xhr.responseType = "text";
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
+    xhr.upload.onload = () => onProgress?.(1);
+    xhr.onerror = () => {
+      const err = new Error(`Cannot reach the StudyGen server at ${API_BASE_URL}. Make sure the backend is running.`);
+      err.status = 0;
+      reject(err);
+    };
+    xhr.onload = () => {
+      let data = null;
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        /* handled below */
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const err = new Error(errorMessage(data) || `Server error (HTTP ${xhr.status}).`);
+        err.status = xhr.status;
+        return reject(err);
+      }
+      if (data === null) return reject(new Error("The server sent an invalid response."));
+      resolve(data);
+    };
+    xhr.send(form);
+  });
+}
+
 // FastAPI returns { detail: "..." } for HTTPException and
 // { detail: [{ msg: "..." }, ...] } for validation errors.
 function errorMessage(data) {
