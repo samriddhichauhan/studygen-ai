@@ -43,6 +43,8 @@ GEMINI_THINKING_LEVEL = os.getenv("GEMINI_THINKING_LEVEL", "minimal").strip()
 
 # ---- Uploads ----
 MAX_UPLOAD_MB = _int("MAX_UPLOAD_MB", 20)
+MAX_CONCURRENT_UPLOADS = _int("MAX_CONCURRENT_UPLOADS", 2)   # PDFs processed at the same time (memory)
+UPLOAD_QUEUE_SECONDS = _float("UPLOAD_QUEUE_SECONDS", 120)   # wait for a free slot before answering 503
 MAX_PAGES = _int("MAX_PAGES", 1000)
 
 # ---- Chunking ----
@@ -103,3 +105,9 @@ FRONTEND_ORIGINS = [
     ).split(",")
     if o.strip()
 ]
+
+# Interactive API docs at /docs. Turn off in production (API_DOCS=0).
+API_DOCS = os.getenv("API_DOCS", "1").strip().lower() not in ("0", "false", "no", "off")
+
+# Reuse the index when the same learner uploads an identical PDF again (by SHA-256).
+DEDUPLICATE_UPLOADS = os.getenv("DEDUPLICATE_UPLOADS", "1").strip().lower() not in ("0", "false", "no", "off")

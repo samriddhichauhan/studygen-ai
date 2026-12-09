@@ -370,9 +370,10 @@ def test_progress_survives_expiry_and_is_removed_on_delete(client, card_model):
     assert r.status_code == 200
 
     assert client.delete(f"/documents/{doc}").status_code == 200
-    p = client.get("/progress", params={"document_id": doc}).json()
-    assert p["overall"]["questions_attempted"] == 0 and p["by_document"] == []
-    assert client.get(f"/documents/{doc}/flashcards").json()["cards"] == []
+    # Deleted means gone: the document is unknown, and nothing of it is left in progress.
+    assert client.get("/progress", params={"document_id": doc}).status_code == 404
+    assert client.get(f"/documents/{doc}/flashcards").status_code == 404
+    assert all(d["document_id"] != doc for d in client.get("/progress").json()["by_document"])
     assert client.delete(f"/documents/{doc}").status_code == 404
 
 
